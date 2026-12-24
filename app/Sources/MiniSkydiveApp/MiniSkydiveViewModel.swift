@@ -75,6 +75,12 @@ final class MiniSkydiveViewModel: ObservableObject {
             }
         }
     }
+    @Published var nonIntrusiveCursorMode: Bool {
+        didSet {
+            defaults.set(nonIntrusiveCursorMode, forKey: "ms.nonIntrusiveCursor")
+            session.setNonIntrusiveCursorMode(nonIntrusiveCursorMode)
+        }
+    }
 
     // Vision LLM / Realtime API + ASR API + Full Backend Config
     @Published var backendConfig: BackendRuntimeConfig = BackendRuntimeConfig()
@@ -181,6 +187,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.letModelSeeOwnWindow = defaults.bool(forKey: "ms.seeOwnWindow")
         self.routeRepliesToCaptions = defaults.bool(forKey: "ms.routeCaptions")
         self.virtualCursorEnabled = defaults.object(forKey: "ms.virtualCursor") == nil ? true : defaults.bool(forKey: "ms.virtualCursor")
+        self.nonIntrusiveCursorMode = defaults.object(forKey: "ms.nonIntrusiveCursor") == nil ? true : defaults.bool(forKey: "ms.nonIntrusiveCursor")
         self.llmDialect = defaults.string(forKey: "ms.saved.llmDialect") ?? "deepseek"
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
@@ -202,6 +209,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         let url = URL(string: savedWS) ?? URL(string: MiniSkydiveConstants.defaultBrainWSURL)!
         self.session = SkydiveSessionClient(wsURL: url)
         self.session.delegate = self
+        self.session.setNonIntrusiveCursorMode(self.nonIntrusiveCursorMode)
         self.session.micCapture.preferredInputDeviceUID = self.selectedMicDeviceUID
         self.session.micCapture.echoCancellation = self.echoCancellationEnabled
         self.availableMicDevices = MicCaptureEngine.listInputDevices()
