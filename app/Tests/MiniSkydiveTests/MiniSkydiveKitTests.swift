@@ -213,4 +213,115 @@ struct MiniSkydiveKitTests {
         engine.stop()
         #expect(engine.isRunning == false)
     }
+
+    @Test("BackendRuntimeConfig parses full /v1/config payload across all sections")
+    func parseFullRuntimeConfig() {
+        let json: [String: Any] = [
+            "llm": [
+                "dialect": "gemini_live",
+                "base_url": "https://api.example.com/v1",
+                "model": "vlm-max",
+                "has_api_key": true,
+                "timeout_s": 90.0,
+                "action_max_tokens": 1024,
+                "reflect_max_tokens": 8192,
+                "reflect_reasoning_effort": "medium",
+                "fallback_base_url": "https://fb.example.com/v1",
+                "fallback_model": "vlm-fast",
+                "has_fallback_api_key": true,
+            ],
+            "asr": [
+                "mode": "http",
+                "endpoint": "https://asr.example.com/v1/audio/transcriptions",
+                "model": "whisper-1",
+                "has_api_key": true,
+                "language": "zh",
+                "timeout_s": 25.0,
+            ],
+            "vad": [
+                "backend": "energy",
+                "silero_threshold": 0.65,
+                "speech_dbfs": -42.0,
+                "start_ms": 120,
+                "hangover_ms": 450,
+                "streaming_partial": false,
+                "partial_min_ms": 350,
+                "partial_interval_ms": 200,
+            ],
+            "agent": [
+                "virtual_cursor": false,
+                "watch_max_edge": 1920,
+                "jpeg_quality": 80,
+                "coord_space": "normalized",
+                "reflect_mode": "smart",
+                "max_steps_per_task": 24,
+                "fast_burst_max_steps": 8,
+                "post_action_settle_ms": 200,
+                "auto_capture_screen": false,
+                "proactive_screen_watch": false,
+                "watch_min_interval_s": 1.2,
+                "watch_min_change_ratio": 0.05,
+                "watch_post_action_cooldown_s": 1.0,
+                "active_stream_min_interval_s": 0.25,
+                "active_stream_min_change_ratio": 0.02,
+                "think_frame_interval_ms": 300,
+                "early_action_on_partial": false,
+                "early_action_min_chars": 4,
+                "early_action_max_per_utterance": 3,
+                "allow_slow_bash": false,
+                "slow_bash_timeout_s": 45.0,
+                "slow_max_tool_rounds": 8,
+            ],
+            "context": [
+                "max_tokens": 65536,
+                "reserve_output_tokens": 2048,
+                "evict_high_ratio": 0.88,
+                "rollover_idle_ratio": 0.80,
+                "evict_target_ratio": 0.45,
+                "compact_evicted_summary": false,
+                "prefill_on_rollover": false,
+                "persistent_desktop_memory": false,
+                "restore_recent_memory": false,
+                "runs_dir": "/tmp/runs",
+            ],
+            "capture": [
+                "max_edge": 1920,
+                "jpeg_quality": 80,
+            ],
+        ]
+
+        let cfg = SkydiveSessionClient.parseRuntimeConfig(from: json)
+        #expect(cfg.llmDialect == "gemini_live")
+        #expect(cfg.llmTimeoutS == 90.0)
+        #expect(cfg.llmReflectReasoningEffort == "medium")
+        #expect(cfg.llmFallbackModel == "vlm-fast")
+        #expect(cfg.llmHasFallbackToken == true)
+        #expect(cfg.asrLanguage == "zh")
+        #expect(cfg.vadBackend == "energy")
+        #expect(cfg.vadStreamingPartial == false)
+        #expect(cfg.captureMaxEdge == 1920)
+        #expect(cfg.captureJpegQuality == 80)
+        #expect(cfg.agentCoordSpace == "normalized")
+        #expect(cfg.agentAllowSlowBash == false)
+        #expect(cfg.contextMaxTokens == 65536)
+        #expect(cfg.contextPersistentDesktopMemory == false)
+        #expect(cfg.contextRunsDir == "/tmp/runs")
+    }
+
+    @Test("ShortcutBinding formats display strings and round-trips through Codable")
+    func shortcutBindingFormattingAndCodable() throws {
+        #expect(ShortcutBinding.defaultToggleVoice.displayString == "⌃Space")
+        #expect(ShortcutBinding.defaultToggleBar.displayString == "⌥Space")
+        #expect(ShortcutBinding.defaultToggleDraw.displayString == "⌥D")
+
+        let custom = ShortcutBinding(
+            keyCode: 40, // K
+            carbonModifiers: ShortcutBinding.cmdMask | ShortcutBinding.shiftMask
+        )
+        #expect(custom.displayString == "⇧⌘K")
+
+        let encoded = try JSONEncoder().encode(custom)
+        let decoded = try JSONDecoder().decode(ShortcutBinding.self, from: encoded)
+        #expect(decoded == custom)
+    }
 }

@@ -98,8 +98,8 @@ class UnifiedDualModeLLM:
         self.cfg.base_url = fb_url
         if self.cfg.fallback_model:
             self.cfg.model = self.cfg.fallback_model.strip()
-        if self.cfg.fallback_api_key_value:
-            self.cfg.api_key_value = self.cfg.fallback_api_key_value.strip()
+        if fb_key := self.cfg.fallback_api_key():
+            self.cfg.api_key_value = fb_key
             self.cfg.api_key_cleared = False
         self._fallback_active = True
         self._dedup_checked = True

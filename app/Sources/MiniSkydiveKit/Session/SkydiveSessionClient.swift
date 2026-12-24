@@ -128,6 +128,85 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         return comps.url ?? URL(string: MiniSkydiveConstants.defaultBrainHTTPURL)!
     }
 
+    public static func parseRuntimeConfig(from obj: [String: Any]) -> BackendRuntimeConfig {
+        let llm = obj["llm"] as? [String: Any] ?? [:]
+        let asr = obj["asr"] as? [String: Any] ?? [:]
+        let vad = obj["vad"] as? [String: Any] ?? [:]
+        let agent = obj["agent"] as? [String: Any] ?? [:]
+        let ctx = obj["context"] as? [String: Any] ?? [:]
+        let cap = obj["capture"] as? [String: Any] ?? [:]
+
+        func dbl(_ d: [String: Any], _ key: String, _ fallback: Double) -> Double {
+            (d[key] as? NSNumber)?.doubleValue ?? fallback
+        }
+        func intVal(_ d: [String: Any], _ key: String, _ fallback: Int) -> Int {
+            (d[key] as? NSNumber)?.intValue ?? fallback
+        }
+        func boolVal(_ d: [String: Any], _ key: String, _ fallback: Bool) -> Bool {
+            (d[key] as? Bool) ?? fallback
+        }
+
+        return BackendRuntimeConfig(
+            llmDialect: (llm["dialect"] as? String) ?? "deepseek",
+            llmBaseURL: (llm["base_url"] as? String) ?? (obj["url"] as? String) ?? "",
+            llmModel: (llm["model"] as? String) ?? (obj["model"] as? String) ?? "",
+            llmHasToken: (llm["has_api_key"] as? Bool) ?? (obj["has_token"] as? Bool) ?? false,
+            llmTimeoutS: dbl(llm, "timeout_s", 60.0),
+            llmActionMaxTokens: intVal(llm, "action_max_tokens", 768),
+            llmReflectMaxTokens: intVal(llm, "reflect_max_tokens", 6144),
+            llmReflectReasoningEffort: (llm["reflect_reasoning_effort"] as? String) ?? "low",
+            llmFallbackBaseURL: (llm["fallback_base_url"] as? String) ?? "",
+            llmFallbackModel: (llm["fallback_model"] as? String) ?? "",
+            llmHasFallbackToken: boolVal(llm, "has_fallback_api_key", false),
+            asrMode: (asr["mode"] as? String) ?? "local",
+            asrEndpoint: (asr["endpoint"] as? String) ?? "https://api.siliconflow.cn/v1/audio/transcriptions",
+            asrModel: (asr["model"] as? String) ?? "FunAudioLLM/SenseVoiceSmall",
+            asrHasToken: (asr["has_api_key"] as? Bool) ?? (obj["asr_has_token"] as? Bool) ?? false,
+            asrLanguage: (asr["language"] as? String) ?? "",
+            asrTimeoutS: dbl(asr, "timeout_s", 15.0),
+            vadBackend: (vad["backend"] as? String) ?? "silero",
+            vadSileroThreshold: dbl(vad, "silero_threshold", 0.50),
+            vadSpeechDbfs: dbl(vad, "speech_dbfs", -50.0),
+            vadStartMs: intVal(vad, "start_ms", 90),
+            vadHangoverMs: intVal(vad, "hangover_ms", 300),
+            vadStreamingPartial: boolVal(vad, "streaming_partial", true),
+            vadPartialMinMs: intVal(vad, "partial_min_ms", 300),
+            vadPartialIntervalMs: intVal(vad, "partial_interval_ms", 250),
+            virtualCursor: boolVal(agent, "virtual_cursor", boolVal(obj, "virtual_cursor", true)),
+            captureMaxEdge: intVal(cap, "max_edge", intVal(agent, "watch_max_edge", 1280)),
+            captureJpegQuality: intVal(cap, "jpeg_quality", intVal(agent, "jpeg_quality", 60)),
+            agentCoordSpace: (agent["coord_space"] as? String) ?? "pixel",
+            agentReflectMode: (agent["reflect_mode"] as? String) ?? "always",
+            agentMaxStepsPerTask: intVal(agent, "max_steps_per_task", 36),
+            agentFastBurstMaxSteps: intVal(agent, "fast_burst_max_steps", 12),
+            agentPostActionSettleMs: intVal(agent, "post_action_settle_ms", 180),
+            agentAutoCaptureScreen: boolVal(agent, "auto_capture_screen", true),
+            agentProactiveScreenWatch: boolVal(agent, "proactive_screen_watch", true),
+            agentWatchMinIntervalS: dbl(agent, "watch_min_interval_s", 0.6),
+            agentWatchMinChangeRatio: dbl(agent, "watch_min_change_ratio", 0.03),
+            agentWatchPostActionCooldownS: dbl(agent, "watch_post_action_cooldown_s", 0.8),
+            agentActiveStreamMinIntervalS: dbl(agent, "active_stream_min_interval_s", 0.12),
+            agentActiveStreamMinChangeRatio: dbl(agent, "active_stream_min_change_ratio", 0.012),
+            agentThinkFrameIntervalMs: intVal(agent, "think_frame_interval_ms", 220),
+            agentEarlyActionOnPartial: boolVal(agent, "early_action_on_partial", true),
+            agentEarlyActionMinChars: intVal(agent, "early_action_min_chars", 3),
+            agentEarlyActionMaxPerUtterance: intVal(agent, "early_action_max_per_utterance", 5),
+            agentAllowSlowBash: boolVal(agent, "allow_slow_bash", true),
+            agentSlowBashTimeoutS: dbl(agent, "slow_bash_timeout_s", 30.0),
+            agentSlowMaxToolRounds: intVal(agent, "slow_max_tool_rounds", 12),
+            contextMaxTokens: intVal(ctx, "max_tokens", 131072),
+            contextReserveOutputTokens: intVal(ctx, "reserve_output_tokens", 4096),
+            contextEvictHighRatio: dbl(ctx, "evict_high_ratio", 0.90),
+            contextRolloverIdleRatio: dbl(ctx, "rollover_idle_ratio", 0.85),
+            contextEvictTargetRatio: dbl(ctx, "evict_target_ratio", 0.50),
+            contextCompactEvictedSummary: boolVal(ctx, "compact_evicted_summary", true),
+            contextPrefillOnRollover: boolVal(ctx, "prefill_on_rollover", true),
+            contextPersistentDesktopMemory: boolVal(ctx, "persistent_desktop_memory", true),
+            contextRestoreRecentMemory: boolVal(ctx, "restore_recent_memory", true),
+            contextRunsDir: (ctx["runs_dir"] as? String) ?? ""
+        )
+    }
+
     public static func fetchRuntimeConfig(wsURL: URL) async -> BackendRuntimeConfig? {
         let url = httpBaseURL(from: wsURL).appendingPathComponent("v1/config")
         var req = URLRequest(url: url)
@@ -138,22 +217,7 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 return nil
             }
-            let llm = obj["llm"] as? [String: Any] ?? [:]
-            let asr = obj["asr"] as? [String: Any] ?? [:]
-            let cap = obj["capture"] as? [String: Any] ?? [:]
-            return BackendRuntimeConfig(
-                llmDialect: (llm["dialect"] as? String) ?? "deepseek",
-                llmBaseURL: (llm["base_url"] as? String) ?? (obj["url"] as? String) ?? "",
-                llmModel: (llm["model"] as? String) ?? (obj["model"] as? String) ?? "",
-                llmHasToken: (llm["has_api_key"] as? Bool) ?? (obj["has_token"] as? Bool) ?? false,
-                virtualCursor: (obj["virtual_cursor"] as? Bool) ?? true,
-                asrMode: (asr["mode"] as? String) ?? "local",
-                asrEndpoint: (asr["endpoint"] as? String) ?? "https://api.siliconflow.cn/v1/audio/transcriptions",
-                asrModel: (asr["model"] as? String) ?? "FunAudioLLM/SenseVoiceSmall",
-                asrHasToken: (asr["has_api_key"] as? Bool) ?? (obj["asr_has_token"] as? Bool) ?? false,
-                captureMaxEdge: (cap["max_edge"] as? Int) ?? 1280,
-                captureJpegQuality: (cap["jpeg_quality"] as? Int) ?? 58
-            )
+            return parseRuntimeConfig(from: obj)
         } catch {
             return nil
         }
@@ -161,42 +225,114 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
 
     public static func postRuntimeConfig(
         wsURL: URL,
-        llmDialect: String = "deepseek",
-        llmBaseURL: String,
-        llmModel: String,
-        llmToken: String?,
-        clearLLMToken: Bool,
-        virtualCursor: Bool = true,
-        asrMode: String,
-        asrEndpoint: String,
-        asrModel: String,
-        asrToken: String?,
-        clearASRToken: Bool
+        config: BackendRuntimeConfig,
+        llmToken: String? = nil,
+        clearLLMToken: Bool = false,
+        fallbackLLMToken: String? = nil,
+        clearFallbackLLMToken: Bool = false,
+        asrToken: String? = nil,
+        clearASRToken: Bool = false
     ) async -> Result<BackendRuntimeConfig, Error> {
         let url = httpBaseURL(from: wsURL).appendingPathComponent("v1/config")
-        var payload: [String: Any] = [
-            "dialect": llmDialect.trimmingCharacters(in: .whitespacesAndNewlines),
-            "url": llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
-            "model": llmModel.trimmingCharacters(in: .whitespacesAndNewlines),
-            "virtual_cursor": virtualCursor,
+
+        var llmPayload: [String: Any] = [
+            "dialect": config.llmDialect.trimmingCharacters(in: .whitespacesAndNewlines),
+            "base_url": config.llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": config.llmModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            "timeout_s": config.llmTimeoutS,
+            "action_max_tokens": config.llmActionMaxTokens,
+            "reflect_max_tokens": config.llmReflectMaxTokens,
+            "reflect_reasoning_effort": config.llmReflectReasoningEffort,
+            "fallback_base_url": config.llmFallbackBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            "fallback_model": config.llmFallbackModel.trimmingCharacters(in: .whitespacesAndNewlines),
         ]
         if clearLLMToken {
-            payload["token"] = ""
+            llmPayload["api_key"] = ""
         } else if let tok = llmToken?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
-            payload["token"] = tok
+            llmPayload["api_key"] = tok
+        }
+        if clearFallbackLLMToken {
+            llmPayload["fallback_api_key"] = ""
+        } else if let ftok = fallbackLLMToken?.trimmingCharacters(in: .whitespacesAndNewlines), !ftok.isEmpty {
+            llmPayload["fallback_api_key"] = ftok
         }
 
         var asrPayload: [String: Any] = [
-            "mode": asrMode,
-            "endpoint": asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
-            "model": asrModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            "mode": config.asrMode,
+            "endpoint": config.asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+            "model": config.asrModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            "language": config.asrLanguage.trimmingCharacters(in: .whitespacesAndNewlines),
+            "timeout_s": config.asrTimeoutS,
         ]
         if clearASRToken {
-            asrPayload["token"] = ""
+            asrPayload["api_key"] = ""
         } else if let atok = asrToken?.trimmingCharacters(in: .whitespacesAndNewlines), !atok.isEmpty {
-            asrPayload["token"] = atok
+            asrPayload["api_key"] = atok
         }
-        payload["asr"] = asrPayload
+
+        let vadPayload: [String: Any] = [
+            "backend": config.vadBackend,
+            "silero_threshold": config.vadSileroThreshold,
+            "speech_dbfs": config.vadSpeechDbfs,
+            "start_ms": config.vadStartMs,
+            "hangover_ms": config.vadHangoverMs,
+            "streaming_partial": config.vadStreamingPartial,
+            "partial_min_ms": config.vadPartialMinMs,
+            "partial_interval_ms": config.vadPartialIntervalMs,
+        ]
+
+        let agentPayload: [String: Any] = [
+            "virtual_cursor": config.virtualCursor,
+            "watch_max_edge": config.captureMaxEdge,
+            "jpeg_quality": config.captureJpegQuality,
+            "coord_space": config.agentCoordSpace,
+            "reflect_mode": config.agentReflectMode,
+            "max_steps_per_task": config.agentMaxStepsPerTask,
+            "fast_burst_max_steps": config.agentFastBurstMaxSteps,
+            "post_action_settle_ms": config.agentPostActionSettleMs,
+            "auto_capture_screen": config.agentAutoCaptureScreen,
+            "proactive_screen_watch": config.agentProactiveScreenWatch,
+            "watch_min_interval_s": config.agentWatchMinIntervalS,
+            "watch_min_change_ratio": config.agentWatchMinChangeRatio,
+            "watch_post_action_cooldown_s": config.agentWatchPostActionCooldownS,
+            "active_stream_min_interval_s": config.agentActiveStreamMinIntervalS,
+            "active_stream_min_change_ratio": config.agentActiveStreamMinChangeRatio,
+            "think_frame_interval_ms": config.agentThinkFrameIntervalMs,
+            "early_action_on_partial": config.agentEarlyActionOnPartial,
+            "early_action_min_chars": config.agentEarlyActionMinChars,
+            "early_action_max_per_utterance": config.agentEarlyActionMaxPerUtterance,
+            "allow_slow_bash": config.agentAllowSlowBash,
+            "slow_bash_timeout_s": config.agentSlowBashTimeoutS,
+            "slow_max_tool_rounds": config.agentSlowMaxToolRounds,
+        ]
+
+        var contextPayload: [String: Any] = [
+            "max_tokens": config.contextMaxTokens,
+            "reserve_output_tokens": config.contextReserveOutputTokens,
+            "evict_high_ratio": config.contextEvictHighRatio,
+            "rollover_idle_ratio": config.contextRolloverIdleRatio,
+            "evict_target_ratio": config.contextEvictTargetRatio,
+            "compact_evicted_summary": config.contextCompactEvictedSummary,
+            "prefill_on_rollover": config.contextPrefillOnRollover,
+            "persistent_desktop_memory": config.contextPersistentDesktopMemory,
+            "restore_recent_memory": config.contextRestoreRecentMemory,
+        ]
+        let runsDirTrimmed = config.contextRunsDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !runsDirTrimmed.isEmpty {
+            contextPayload["runs_dir"] = runsDirTrimmed
+        }
+
+        let payload: [String: Any] = [
+            "llm": llmPayload,
+            "asr": asrPayload,
+            "vad": vadPayload,
+            "agent": agentPayload,
+            "context": contextPayload,
+            "capture": [
+                "max_edge": config.captureMaxEdge,
+                "jpeg_quality": config.captureJpegQuality,
+            ],
+        ]
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -209,20 +345,32 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 let msg = String(data: data, encoding: .utf8) ?? "HTTP error"
                 return .failure(NSError(domain: "MiniSkydive", code: 10, userInfo: [NSLocalizedDescriptionKey: msg]))
             }
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                return .success(parseRuntimeConfig(from: obj))
+            }
             if let fetched = await fetchRuntimeConfig(wsURL: wsURL) {
                 return .success(fetched)
             }
-            return .success(BackendRuntimeConfig(
-                llmDialect: llmDialect,
-                llmBaseURL: llmBaseURL,
-                llmModel: llmModel,
-                llmHasToken: !clearLLMToken && !(llmToken ?? "").isEmpty,
-                virtualCursor: virtualCursor,
-                asrMode: asrMode,
-                asrEndpoint: asrEndpoint,
-                asrModel: asrModel,
-                asrHasToken: !clearASRToken && !(asrToken ?? "").isEmpty
-            ))
+            return .success(config)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    public static func clearHistory(wsURL: URL) async -> Result<Int, Error> {
+        let url = httpBaseURL(from: wsURL).appendingPathComponent("v1/history/clear")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 8.0
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                let msg = String(data: data, encoding: .utf8) ?? "HTTP error"
+                return .failure(NSError(domain: "MiniSkydive", code: 11, userInfo: [NSLocalizedDescriptionKey: msg]))
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let removed = (obj?["removed_entries"] as? NSNumber)?.intValue ?? 0
+            return .success(removed)
         } catch {
             return .failure(error)
         }

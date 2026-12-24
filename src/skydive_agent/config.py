@@ -1,6 +1,8 @@
 """Typed configuration for skydive-agent (defaults -> TOML -> SKYDIVE_DS_* env overrides)."""
 from __future__ import annotations
 
+import json
+import math
 import os
 import re
 import sys
@@ -35,6 +37,8 @@ def _safe_cwd() -> Path | None:
 
 
 def _default_user_data_dir() -> Path:
+    if custom := os.environ.get("SKYDIVE_SUPPORT_DIR", "").strip():
+        return Path(custom).expanduser()
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "Skydive-Agent"
     if sys.platform == "win32":
@@ -42,6 +46,10 @@ def _default_user_data_dir() -> Path:
         base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
         return base / "MiniSkydive"
     return Path.home() / ".local" / "share" / "skydive-agent"
+
+
+def default_user_config_path() -> Path:
+    return _default_user_data_dir() / "user_config.json"
 
 
 @dataclass
@@ -65,11 +73,25 @@ class LLMConfig:
     fallback_base_url: str = ""
     fallback_model: str = ""
     fallback_api_key_value: str = ""
+    fallback_api_key_cleared: bool = False
     timeout_s: float = 60.0
     action_max_tokens: int = 768
     reflect_max_tokens: int = 6144
     reflect_reasoning_effort: str = "low"
     reflect_effort_int: int | None = 25
+
+    def fallback_api_key(self) -> str | None:
+        if self.fallback_api_key_cleared:
+            return None
+        if self.fallback_api_key_value:
+            cleaned = sanitize_api_token(self.fallback_api_key_value)
+            if cleaned:
+                return cleaned
+        for env_name in ("SKYDIVE_FALLBACK_API_TOKEN", "SKYDIVE_FALLBACK_API_KEY"):
+            if val := os.environ.get(env_name):
+                if cleaned := sanitize_api_token(val):
+                    return cleaned
+        return None
 
     def api_key(self) -> str | None:
         if self.api_key_cleared:
@@ -225,10 +247,128 @@ def _load_local_env(env_path: Path) -> None:
         pass
 
 
-def load_config(path: str | Path | None = None) -> AppConfig:
+_PERSISTED_CONFIG_FIELDS: dict[str, tuple[str, ...]] = {
+    "llm": (
+        "dialect",
+        "base_url",
+        "model",
+        "fallback_base_url",
+        "fallback_model",
+        "timeout_s",
+        "action_max_tokens",
+        "reflect_max_tokens",
+        "reflect_reasoning_effort",
+    ),
+    "asr": (
+        "mode",
+        "endpoint",
+        "model",
+        "language",
+        "timeout_s",
+    ),
+    "vad": (
+        "backend",
+        "speech_dbfs",
+        "silero_threshold",
+        "start_ms",
+        "hangover_ms",
+        "streaming_partial",
+        "partial_min_ms",
+        "partial_interval_ms",
+    ),
+    "agent": (
+        "virtual_cursor",
+        "watch_max_edge",
+        "jpeg_quality",
+        "coord_space",
+        "reflect_mode",
+        "max_steps_per_task",
+        "fast_burst_max_steps",
+        "post_action_settle_ms",
+        "auto_capture_screen",
+        "proactive_screen_watch",
+        "watch_min_interval_s",
+        "watch_min_change_ratio",
+        "watch_post_action_cooldown_s",
+        "active_stream_min_interval_s",
+        "active_stream_min_change_ratio",
+        "think_frame_interval_ms",
+        "early_action_on_partial",
+        "early_action_min_chars",
+        "early_action_max_per_utterance",
+        "allow_slow_bash",
+        "slow_bash_timeout_s",
+        "slow_max_tool_rounds",
+    ),
+    "context": (
+        "max_tokens",
+        "reserve_output_tokens",
+        "evict_high_ratio",
+        "rollover_idle_ratio",
+        "evict_target_ratio",
+        "compact_evicted_summary",
+        "prefill_on_rollover",
+        "persistent_desktop_memory",
+        "restore_recent_memory",
+        "runs_dir",
+    ),
+}
+
+
+def save_user_config(cfg: AppConfig, path: str | Path | None = None) -> Path:
+    """Persist non-secret user configuration overrides as atomic JSON."""
+    target = Path(path).expanduser() if path is not None else default_user_config_path()
+    payload: dict[str, dict[str, Any]] = {}
+    for sec, keys in _PERSISTED_CONFIG_FIELDS.items():
+        obj = getattr(cfg, sec)
+        payload[sec] = {k: getattr(obj, k) for k in keys}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, target)
+    return target
+
+
+def _apply_user_config_overrides(cfg: AppConfig, path: Path) -> None:
+    if not path.is_file():
+        return
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for sec, allowed_keys in _PERSISTED_CONFIG_FIELDS.items():
+        sec_data = raw.get(sec)
+        if not isinstance(sec_data, dict):
+            continue
+        target = getattr(cfg, sec)
+        for k in allowed_keys:
+            if k not in sec_data:
+                continue
+            val = sec_data[k]
+            cur = getattr(target, k)
+            if isinstance(cur, bool):
+                if isinstance(val, bool):
+                    setattr(target, k, val)
+            elif isinstance(cur, int):
+                if isinstance(val, int) and not isinstance(val, bool):
+                    setattr(target, k, val)
+            elif isinstance(cur, float):
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                    setattr(target, k, float(val))
+            elif isinstance(cur, str):
+                if isinstance(val, str):
+                    setattr(target, k, val)
+
+
+def load_config(path: str | Path | None = None, *, user_config_path: str | Path | None = None) -> AppConfig:
     cfg = AppConfig()
+    config_parent: Path | None = None
+    in_app_bundle = False
     if path is not None:
         p = Path(path).expanduser().resolve()
+        config_parent = p.parent
         in_app_bundle = ".app/Contents/" in p.as_posix()
         if in_app_bundle:
             _load_local_env(_default_user_data_dir() / ".env.local")
@@ -238,14 +378,17 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         for sec in ("server", "llm", "context", "vad", "asr", "agent"):
             if isinstance(raw.get(sec), dict):
                 _apply_section(getattr(cfg, sec), raw[sec])
-        # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!
-        runs_p = Path(cfg.context.runs_dir).expanduser()
-        if not runs_p.is_absolute():
-            base_dir = _default_user_data_dir() if (in_app_bundle or not os.access(p.parent, os.W_OK)) else p.parent
+
+    if user_config_path is not None:
+        _apply_user_config_overrides(cfg, Path(user_config_path).expanduser())
+
+    # Resolve relative runs_dir safely: never write inside a signed/read-only `.app` bundle or read-only DMG!
+    runs_p = Path(cfg.context.runs_dir).expanduser()
+    if not runs_p.is_absolute():
+        if config_parent is not None:
+            base_dir = _default_user_data_dir() if (in_app_bundle or not os.access(config_parent, os.W_OK)) else config_parent
             cfg.context.runs_dir = str((base_dir / runs_p).resolve())
-    else:
-        runs_p = Path(cfg.context.runs_dir).expanduser()
-        if not runs_p.is_absolute():
+        else:
             cwd = _safe_cwd()
             if cwd is None or not os.access(cwd, os.W_OK):
                 cfg.context.runs_dir = str((_default_user_data_dir() / runs_p).resolve())

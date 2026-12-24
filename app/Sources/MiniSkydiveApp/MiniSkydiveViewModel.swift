@@ -13,7 +13,14 @@ import SwiftUI
 final class MiniSkydiveViewModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private let llmKeyAccount = "vision_llm_api_key"
+    private let fallbackLLMKeyAccount = "fallback_llm_api_key"
     private let asrKeyAccount = "remote_asr_api_key"
+
+    enum ShortcutKind {
+        case toggleVoice
+        case toggleBar
+        case toggleDraw
+    }
 
     let brainLauncher = BrainLauncher()
     let session: SkydiveSessionClient
@@ -68,18 +75,59 @@ final class MiniSkydiveViewModel: ObservableObject {
         }
     }
 
-    // Vision LLM / Realtime API + ASR API config
+    // Vision LLM / Realtime API + ASR API + Full Backend Config
+    @Published var backendConfig: BackendRuntimeConfig = BackendRuntimeConfig()
     @Published var llmDialect: String = "deepseek" // "deepseek" (HTTP VLM) | "openai_realtime" | "gemini_live"
     @Published var llmBaseURL: String = ""
     @Published var llmModel: String = ""
     @Published var llmTokenInput: String = ""
     @Published var hasSavedLLMToken: Bool = false
+    @Published var fallbackLLMTokenInput: String = ""
+    @Published var hasSavedFallbackLLMToken: Bool = false
 
     @Published var asrMode: String = "local" // "local" | "http"
     @Published var asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
     @Published var asrModel: String = "FunAudioLLM/SenseVoiceSmall"
     @Published var asrTokenInput: String = ""
     @Published var hasSavedASRToken: Bool = false
+
+    // Local macOS Audio, Language & Shortcut preferences
+    @Published var availableMicDevices: [AudioInputDevice] = []
+    @Published var selectedMicDeviceUID: String {
+        didSet {
+            defaults.set(selectedMicDeviceUID, forKey: "ms.micDeviceUID")
+            session.micCapture.setInputDevice(uid: selectedMicDeviceUID)
+        }
+    }
+    @Published var echoCancellationEnabled: Bool {
+        didSet {
+            defaults.set(echoCancellationEnabled, forKey: "ms.echoCancellation")
+            session.micCapture.setEchoCancellation(echoCancellationEnabled)
+        }
+    }
+    @Published var appLanguage: String {
+        didSet {
+            defaults.set(appLanguage, forKey: "ms.appLanguage")
+            if appLanguage == "system" {
+                defaults.removeObject(forKey: "AppleLanguages")
+            } else {
+                defaults.set([appLanguage], forKey: "AppleLanguages")
+            }
+            languageChangedNeedsRelaunch = true
+        }
+    }
+    @Published var languageChangedNeedsRelaunch: Bool = false
+
+    @Published var toggleVoiceShortcut: ShortcutBinding
+    @Published var toggleBarShortcut: ShortcutBinding
+    @Published var toggleDrawShortcut: ShortcutBinding
+
+    @Published var isClearingHistory: Bool = false
+    @Published var historyStatusMessage: String? = nil
+
+    var resolvedLocale: Locale {
+        appLanguage == "system" ? .autoupdatingCurrent : Locale(identifier: appLanguage)
+    }
 
     enum ConfigBanner {
         case saved
@@ -137,11 +185,27 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
         self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
         self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil
+        self.hasSavedFallbackLLMToken = KeychainStore.load(account: fallbackLLMKeyAccount) != nil
         self.hasSavedASRToken = KeychainStore.load(account: asrKeyAccount) != nil
+
+        self.selectedMicDeviceUID = defaults.string(forKey: "ms.micDeviceUID") ?? ""
+        self.echoCancellationEnabled = defaults.object(forKey: "ms.echoCancellation") == nil ? true : defaults.bool(forKey: "ms.echoCancellation")
+        self.appLanguage = defaults.string(forKey: "ms.appLanguage") ?? "system"
+        self.toggleVoiceShortcut = Self.loadShortcut(defaults: defaults, key: "ms.shortcut.toggleVoice", fallback: .defaultToggleVoice)
+        self.toggleBarShortcut = Self.loadShortcut(defaults: defaults, key: "ms.shortcut.toggleBar", fallback: .defaultToggleBar)
+        self.toggleDrawShortcut = Self.loadShortcut(defaults: defaults, key: "ms.shortcut.toggleDraw", fallback: .defaultToggleDraw)
 
         let url = URL(string: savedWS) ?? URL(string: MiniSkydiveConstants.defaultBrainWSURL)!
         self.session = SkydiveSessionClient(wsURL: url)
         self.session.delegate = self
+        self.session.micCapture.preferredInputDeviceUID = self.selectedMicDeviceUID
+        self.session.micCapture.echoCancellation = self.echoCancellationEnabled
+        self.availableMicDevices = MicCaptureEngine.listInputDevices()
+        self.hotkeys.updateShortcuts(
+            voice: self.toggleVoiceShortcut,
+            bar: self.toggleBarShortcut,
+            draw: self.toggleDrawShortcut
+        )
 
         overlay.model.routeRepliesToCaptions = routeRepliesToCaptions
         overlay.virtualCursorEnabled = virtualCursorEnabled
@@ -227,28 +291,37 @@ final class MiniSkydiveViewModel: ObservableObject {
         connectionNote = String(localized: "Starting local runtime...")
 
         var env: [String: String] = [:]
-        if let savedDialect = defaults.string(forKey: "ms.saved.llmDialect"), !savedDialect.isEmpty {
-            env["SKYDIVE_DS_LLM_DIALECT"] = savedDialect
-        }
-        if let savedURL = defaults.string(forKey: "ms.saved.llmBaseURL"), !savedURL.isEmpty {
-            env["SKYDIVE_API_BASE_URL"] = savedURL
-        }
-        if let savedModel = defaults.string(forKey: "ms.saved.llmModel"), !savedModel.isEmpty {
-            env["SKYDIVE_MODEL"] = savedModel
-        }
-        if let savedASRMode = defaults.string(forKey: "ms.saved.asrMode"), !savedASRMode.isEmpty {
-            env["SKYDIVE_ASR_MODE"] = savedASRMode
-        }
-        if let savedASREndpoint = defaults.string(forKey: "ms.saved.asrEndpoint"), !savedASREndpoint.isEmpty {
-            env["SKYDIVE_ASR_URL"] = savedASREndpoint
-        }
-        if let savedASRModel = defaults.string(forKey: "ms.saved.asrModel"), !savedASRModel.isEmpty {
-            env["SKYDIVE_ASR_MODEL"] = savedASRModel
+        let userConfigURL = BrainLauncher.supportDirectoryURL.appendingPathComponent("user_config.json")
+        if !FileManager.default.fileExists(atPath: userConfigURL.path) {
+            if let savedDialect = defaults.string(forKey: "ms.saved.llmDialect"), !savedDialect.isEmpty {
+                env["SKYDIVE_DS_DIALECT"] = savedDialect
+            }
+            if let savedURL = defaults.string(forKey: "ms.saved.llmBaseURL"), !savedURL.isEmpty {
+                env["SKYDIVE_API_BASE_URL"] = savedURL
+            }
+            if let savedModel = defaults.string(forKey: "ms.saved.llmModel"), !savedModel.isEmpty {
+                env["SKYDIVE_MODEL"] = savedModel
+            }
+            if let savedASRMode = defaults.string(forKey: "ms.saved.asrMode"), !savedASRMode.isEmpty {
+                env["SKYDIVE_ASR_MODE"] = savedASRMode
+            }
+            if let savedASREndpoint = defaults.string(forKey: "ms.saved.asrEndpoint"), !savedASREndpoint.isEmpty {
+                env["SKYDIVE_ASR_URL"] = savedASREndpoint
+            }
+            if let savedASRModel = defaults.string(forKey: "ms.saved.asrModel"), !savedASRModel.isEmpty {
+                env["SKYDIVE_ASR_MODEL"] = savedASRModel
+            }
         }
         if let llmTok = KeychainStore.load(account: llmKeyAccount) {
             let cleanTok = Self.sanitizeASCIIIdentifier(llmTok)
             if !cleanTok.isEmpty {
                 env["SKYDIVE_API_TOKEN"] = cleanTok
+            }
+        }
+        if let fbTok = KeychainStore.load(account: fallbackLLMKeyAccount) {
+            let cleanFbTok = Self.sanitizeASCIIIdentifier(fbTok)
+            if !cleanFbTok.isEmpty {
+                env["SKYDIVE_FALLBACK_API_TOKEN"] = cleanFbTok
             }
         }
         if let asrTok = KeychainStore.load(account: asrKeyAccount) {
@@ -282,19 +355,91 @@ final class MiniSkydiveViewModel: ObservableObject {
         }
     }
 
-    func syncConfigFromBackend() async {
-        Task { await syncDeviceFromBackend(scanADB: false) }
-        guard let cfg = await SkydiveSessionClient.fetchRuntimeConfig(wsURL: parsedWSURL) else { return }
+    private func applyBackendConfigSnapshot(_ cfg: BackendRuntimeConfig) {
+        backendConfig = cfg
         llmDialect = cfg.llmDialect
         llmBaseURL = cfg.llmBaseURL
         llmModel = cfg.llmModel
         hasSavedLLMToken = cfg.llmHasToken || (KeychainStore.load(account: llmKeyAccount) != nil)
+        hasSavedFallbackLLMToken = cfg.llmHasFallbackToken || (KeychainStore.load(account: fallbackLLMKeyAccount) != nil)
         virtualCursorEnabled = cfg.virtualCursor
         asrMode = cfg.asrMode
         asrEndpoint = cfg.asrEndpoint
         asrModel = cfg.asrModel
         hasSavedASRToken = cfg.asrHasToken || (KeychainStore.load(account: asrKeyAccount) != nil)
         session.screenCapture.updateCaptureQuality(maxEdge: cfg.captureMaxEdge, jpegQuality: cfg.captureJpegQuality)
+    }
+
+    func syncConfigFromBackend() async {
+        refreshMicDevices()
+        Task { await syncDeviceFromBackend(scanADB: false) }
+        guard let cfg = await SkydiveSessionClient.fetchRuntimeConfig(wsURL: parsedWSURL) else { return }
+        applyBackendConfigSnapshot(cfg)
+    }
+
+    func refreshMicDevices() {
+        availableMicDevices = MicCaptureEngine.listInputDevices()
+    }
+
+    private static func loadShortcut(defaults: UserDefaults, key: String, fallback: ShortcutBinding) -> ShortcutBinding {
+        guard let data = defaults.data(forKey: key),
+              let decoded = try? JSONDecoder().decode(ShortcutBinding.self, from: data) else {
+            return fallback
+        }
+        return decoded
+    }
+
+    private func saveShortcut(_ binding: ShortcutBinding, key: String) {
+        if let data = try? JSONEncoder().encode(binding) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    func updateShortcut(_ kind: ShortcutKind, binding: ShortcutBinding) {
+        switch kind {
+        case .toggleVoice:
+            toggleVoiceShortcut = binding
+            saveShortcut(binding, key: "ms.shortcut.toggleVoice")
+        case .toggleBar:
+            toggleBarShortcut = binding
+            saveShortcut(binding, key: "ms.shortcut.toggleBar")
+        case .toggleDraw:
+            toggleDrawShortcut = binding
+            saveShortcut(binding, key: "ms.shortcut.toggleDraw")
+        }
+        hotkeys.updateShortcuts(voice: toggleVoiceShortcut, bar: toggleBarShortcut, draw: toggleDrawShortcut)
+    }
+
+    func resetShortcutsToDefaults() {
+        updateShortcut(.toggleVoice, binding: .defaultToggleVoice)
+        updateShortcut(.toggleBar, binding: .defaultToggleBar)
+        updateShortcut(.toggleDraw, binding: .defaultToggleDraw)
+    }
+
+    func revealRunsDirInFinder() {
+        let dir = backendConfig.contextRunsDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetURL = dir.isEmpty
+            ? BrainLauncher.supportDirectoryURL.appendingPathComponent("runs", isDirectory: true)
+            : URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+        try? FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+    }
+
+    func clearAllHistory() {
+        isClearingHistory = true
+        historyStatusMessage = nil
+        Task {
+            let result = await SkydiveSessionClient.clearHistory(wsURL: parsedWSURL)
+            self.isClearingHistory = false
+            switch result {
+            case .success(let removed):
+                self.tasks.removeAll()
+                self.activeTask = nil
+                self.historyStatusMessage = String(localized: "Cleared \(removed) history entries")
+            case .failure(let err):
+                self.historyStatusMessage = String(localized: "Clear failed: \(err.localizedDescription)")
+            }
+        }
     }
 
     private var backendHTTPBase: URL {
@@ -353,12 +498,19 @@ final class MiniSkydiveViewModel: ObservableObject {
         return String(String.UnicodeScalarView(scalars))
     }
 
-    func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {
+    func applyConfig(
+        clearLLMToken: Bool = false,
+        clearFallbackLLMToken: Bool = false,
+        clearASRToken: Bool = false
+    ) {
         llmBaseURL = Self.sanitizeASCIIIdentifier(llmBaseURL)
         llmModel = Self.sanitizeASCIIIdentifier(llmModel)
+        backendConfig.llmFallbackBaseURL = Self.sanitizeASCIIIdentifier(backendConfig.llmFallbackBaseURL)
+        backendConfig.llmFallbackModel = Self.sanitizeASCIIIdentifier(backendConfig.llmFallbackModel)
         asrEndpoint = Self.sanitizeASCIIIdentifier(asrEndpoint)
         asrModel = Self.sanitizeASCIIIdentifier(asrModel)
         let newLLMTok = Self.sanitizeASCIIIdentifier(llmTokenInput)
+        let newFallbackTok = Self.sanitizeASCIIIdentifier(fallbackLLMTokenInput)
         let newASRTok = Self.sanitizeASCIIIdentifier(asrTokenInput)
 
         if clearLLMToken {
@@ -371,6 +523,16 @@ final class MiniSkydiveViewModel: ObservableObject {
             hasSavedLLMToken = true
         }
 
+        if clearFallbackLLMToken {
+            KeychainStore.delete(account: fallbackLLMKeyAccount)
+            fallbackLLMTokenInput = ""
+            hasSavedFallbackLLMToken = false
+        } else if !newFallbackTok.isEmpty {
+            KeychainStore.save(account: fallbackLLMKeyAccount, secret: newFallbackTok)
+            fallbackLLMTokenInput = ""
+            hasSavedFallbackLLMToken = true
+        }
+
         if clearASRToken {
             KeychainStore.delete(account: asrKeyAccount)
             asrTokenInput = ""
@@ -381,39 +543,37 @@ final class MiniSkydiveViewModel: ObservableObject {
             hasSavedASRToken = true
         }
 
+        var cfg = backendConfig
+        cfg.llmDialect = llmDialect
+        cfg.llmBaseURL = llmBaseURL
+        cfg.llmModel = llmModel
+        cfg.virtualCursor = virtualCursorEnabled
+        cfg.asrMode = asrMode
+        cfg.asrEndpoint = asrEndpoint
+        cfg.asrModel = asrModel
+
         isSavingConfig = true
         configBanner = nil
 
         let effectiveLLMTok: String? = clearLLMToken ? nil : (newLLMTok.isEmpty ? nil : newLLMTok)
+        let effectiveFallbackTok: String? = clearFallbackLLMToken ? nil : (newFallbackTok.isEmpty ? nil : newFallbackTok)
         let effectiveASRTok: String? = clearASRToken ? nil : (newASRTok.isEmpty ? nil : newASRTok)
 
         Task {
             let result = await SkydiveSessionClient.postRuntimeConfig(
                 wsURL: parsedWSURL,
-                llmDialect: llmDialect,
-                llmBaseURL: llmBaseURL,
-                llmModel: llmModel,
+                config: cfg,
                 llmToken: effectiveLLMTok,
                 clearLLMToken: clearLLMToken,
-                virtualCursor: virtualCursorEnabled,
-                asrMode: asrMode,
-                asrEndpoint: asrEndpoint,
-                asrModel: asrModel,
+                fallbackLLMToken: effectiveFallbackTok,
+                clearFallbackLLMToken: clearFallbackLLMToken,
                 asrToken: effectiveASRTok,
                 clearASRToken: clearASRToken
             )
             self.isSavingConfig = false
             switch result {
             case .success(let updated):
-                self.llmDialect = updated.llmDialect
-                self.llmBaseURL = updated.llmBaseURL
-                self.llmModel = updated.llmModel
-                self.virtualCursorEnabled = updated.virtualCursor
-                self.asrMode = updated.asrMode
-                self.asrEndpoint = updated.asrEndpoint
-                self.asrModel = updated.asrModel
-                self.hasSavedLLMToken = updated.llmHasToken
-                self.hasSavedASRToken = updated.asrHasToken
+                self.applyBackendConfigSnapshot(updated)
                 self.defaults.set(updated.llmDialect, forKey: "ms.saved.llmDialect")
                 self.defaults.set(updated.llmBaseURL, forKey: "ms.saved.llmBaseURL")
                 self.defaults.set(updated.llmModel, forKey: "ms.saved.llmModel")
