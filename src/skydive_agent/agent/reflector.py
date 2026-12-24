@@ -85,19 +85,36 @@ class PostActionReflector:
         history_bounds: tuple[str, str] | None = None,
         session_index: str = "",
         frame_warning: str = "",
+        coord_space: str = "pixel",
+        marker_pt: tuple[int, int] | None = None,
+        ui_context: str = "",
     ) -> ReflectionReport:
         executed = "\n".join(
             f"- [{format_ts(r.finished_at)}] {r.command.raw} -> {'ok' if r.ok else 'error: ' + (r.error or 'unknown')}"
             for r in action_results
         ) or "- (no commands executed)"
 
-        frame_note = (
-            f"Post-action screenshot seq={post_action_frame.seq} ({post_action_frame.width}x{post_action_frame.height} px; "
-            f"use pixel coordinates X in 0..{post_action_frame.width}, Y in 0..{post_action_frame.height}) "
-            f"captured at {post_action_frame.ts_str} (saved in {history_path})."
-            if post_action_frame is not None
-            else f"No new screenshot attached (full history archived in {history_path})."
-        )
+        is_norm = (coord_space or "pixel").strip().lower() == "normalized"
+        if post_action_frame is not None:
+            coord_hint = (
+                "use normalized coordinates X in 0..1000, Y in 0..1000"
+                if is_norm
+                else f"use pixel coordinates X in 0..{post_action_frame.width}, Y in 0..{post_action_frame.height}"
+            )
+            frame_note = (
+                f"Post-action screenshot seq={post_action_frame.seq} ({post_action_frame.width}x{post_action_frame.height} px; "
+                f"{coord_hint}) "
+                f"captured at {post_action_frame.ts_str} (saved in {history_path})."
+            )
+            if marker_pt is not None:
+                frame_note += (
+                    f"\nA red crosshair on the screenshot marks the exact landing point ({marker_pt[0]}, {marker_pt[1]}) "
+                    "of the last pointer action — inspect where it actually landed relative to the intended target and adjust coordinates if it missed."
+                )
+            if ui_context:
+                frame_note += f"\n{ui_context.rstrip()}"
+        else:
+            frame_note = f"No new screenshot attached (full history archived in {history_path})."
         if frame_warning:
             frame_note = f"{frame_note}\n{frame_warning.strip()}"
         if session_index:
@@ -114,6 +131,7 @@ class PostActionReflector:
         else:
             bounds_note = ""
         loop_block = f"\nWARNING: {loop_note}\n" if loop_note else "\n"
+        plan_coord_desc = "exact normalized 0..1000 coordinates" if is_norm else "exact pixel coordinates"
         reflect_prompt = (
             f"[MODE: LOW_THINK_REFLECT]\n"
             f"Timestamp: {format_ts()}\n"
@@ -125,7 +143,7 @@ class PostActionReflector:
             f"{loop_block}"
             "Critically verify from the screenshot whether the ENTIRE goal (including visual quality and completeness) is truly achieved. "
             "If you need earlier interactions/screenshots or local shell info, invoke `recall_history ...` or `run_bash ...` in next_action_plan. "
-            "Otherwise write a clear ordered milestone plan in next_action_plan (with exact pixel coordinates for the immediate next step). "
+            f"Otherwise write a clear ordered milestone plan in next_action_plan (with {plan_coord_desc} for the immediate next step). "
             "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan."
         )
         return await self._run_reflect_turn(

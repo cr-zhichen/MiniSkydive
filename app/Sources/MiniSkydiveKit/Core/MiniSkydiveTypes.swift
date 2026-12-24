@@ -112,6 +112,11 @@ public enum InkToolKind: String, CaseIterable, Equatable, Sendable {
     case marker
 }
 
+public enum FloatingIndicatorStyle: String, CaseIterable, Equatable, Sendable {
+    case orb
+    case bar
+}
+
 public enum InkPalette {
     public static let names: [String] = [
         "coral", "amber", "sky", "mint", "violet", "white", "ink",

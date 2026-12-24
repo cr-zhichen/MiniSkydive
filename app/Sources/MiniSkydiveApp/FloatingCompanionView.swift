@@ -803,7 +803,7 @@ struct FloatingCompanionView: View {
 }
 
 /// Compact 4-bar animated sine-wave + mic-boosted waveform inside the MiniSkydive Floating Bar.
-private struct BarWaveform: View {
+struct BarWaveform: View {
     let speaking: Bool
     let level: Double
     let color: Color

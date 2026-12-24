@@ -38,6 +38,7 @@
 "Backend WebSocket URL" = "后端 WebSocket 地址";
 "Bash Command Timeout" = "Bash 命令超时";
 "Behavior" = "行为";
+"Bottom Companion Bar (Classic)" = "底部悬浮对话条（旧版）";
 "Built-in Local" = "内置本地识别";
 "By Effort" = "按档位";
 "Cancel" = "取消";
@@ -100,11 +101,13 @@
 "Grant…" = "授权…";
 "HEARING" = "收音中";
 "Hardware Echo Cancellation (AEC)" = "硬件回声消除（AEC）";
+"Hearing speech — Left-click to pause, Right-click for menu" = "正在收音 — 左键暂停，右键打开菜单";
 "High" = "高";
 "History Cleanup" = "历史清理";
 "History Directory" = "历史存储目录";
 "Idle Auto-Disconnect" = "静音自动断连";
 "Idle Rollover Threshold" = "空闲滚动比例";
+"Indicator Style" = "指示器样式";
 "Input Device" = "输入设备";
 "Interface Language" = "界面语言";
 "JPEG Quality" = "JPEG 压缩质量";
@@ -117,7 +120,9 @@
 "LLM Key" = "模型密钥";
 "LLM URL" = "模型地址";
 "Language" = "语言";
+"Left-click the top indicator to start/pause voice, right-click for menu; model clicks pass through automatically." = "左键点击顶部指示器开始/暂停语音，右键打开菜单；模型点击会自动穿透指示器。";
 "Let model see MiniSkydive's own windows" = "允许模型看到 MiniSkydive 自身窗口";
+"Listening — Left-click to pause, Right-click for menu" = "监听中 — 左键暂停，右键打开菜单";
 "Local" = "本地";
 "Local VAD opens the stream when you speak and closes it after idle silence to avoid billing during quiet periods." = "本地 VAD 检测到开口时自动建连推流，长时间静音后自动断开，静默期不计费。";
 "Low" = "低";
@@ -134,8 +139,10 @@
 "Microphone access required for live voice control." = "实时语音控制需要麦克风权限。";
 "Min Watch Interval" = "监控最小间隔";
 "Min Utterance Before Finalize" = "判停前最短语音时长";
+"MiniSkydive Offline — Right-click for Settings or Reconnect" = "MiniSkydive 未连接 — 右键打开设置或重新连接";
 "MiniSkydive Settings" = "MiniSkydive 设置";
 "MiniSkydive Task History" = "MiniSkydive 任务历史";
+"MiniSkydive needs permissions — Right-click to open Settings" = "MiniSkydive 需要授予权限 — 右键打开设置";
 "Minimal" = "极简";
 "Model" = "模型";
 "Model Default" = "跟随模型默认";
@@ -156,6 +163,7 @@
 "Partial Update Interval" = "中间转写刷新间隔";
 "Paste" = "粘贴";
 "Pause 7×24 voice & screen watch immediately" = "立即暂停持续语音和屏幕观察";
+"Pause Voice (%@)" = "暂停语音（%@）";
 "Pause to Finalize" = "句末停顿判停时长";
 "Pen" = "画笔";
 "Permanently removes saved task logs, memory history, and screenshots." = "永久删除已保存的任务记录、记忆历史和截图文件。";
@@ -235,10 +243,17 @@
 "Speech & Audio" = "语音与收音";
 "Speech Recognition" = "语音识别";
 "Speech Start Trigger" = "语音开始触发时长";
+"Start Voice (%@)" = "开始语音（%@）";
 "Starting local runtime..." = "正在启动本地后端…";
 "Status: %@" = "状态：%@";
+"Status: Listening" = "状态：监听中";
+"Status: Offline" = "状态：未连接";
+"Status: Paused" = "状态：已暂停";
+"Status: Working" = "状态：执行中";
 "Stop" = "停止";
+"Stop Current Task" = "停止当前任务";
 "Stop current action (Esc)" = "停止当前操作（Esc）";
+"Switch to Bottom Companion Bar" = "切换为底部对话条（旧版）";
 "System Default" = "系统默认";
 "Target Device" = "目标设备";
 "Target Retention Ratio" = "压缩保留比例";
@@ -250,6 +265,7 @@
 "Toggle Live Voice (⌃Space)" = "开启／暂停实时语音（⌃Space）";
 "Toggle interactive Metal screen drawing mode" = "开启或关闭屏幕标注模式";
 "Tool" = "工具";
+"Top Circular Indicator (New)" = "顶部圆形指示器（新版）";
 "Two-pass nonstream refinement" = "开启二遍识别精修（提升准确率）";
 "Undo" = "撤销";
 "Unreachable" = "无法连接";
@@ -258,6 +274,8 @@
 "Vision Model" = "视觉模型";
 "Vision Reasoning LLM & Realtime API" = "视觉模型与实时接口";
 "Voice Activity Detection (VAD)" = "语音活动检测（VAD）";
+"Voice paused — Left-click to start, Right-click for menu" = "语音已暂停 — 左键开始语音，右键打开菜单";
+"Working — Left-click to stop & pause, Right-click for menu" = "执行中 — 左键停止并暂停，右键打开菜单";
 "Volcengine API Key" = "火山引擎 API Key";
 "Volcengine WebSocket URL" = "火山引擎 WebSocket 地址";
 "macOS Desktop" = "macOS 桌面";

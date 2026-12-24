@@ -38,6 +38,8 @@ public final class QuartzActionExecutor: @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var _nonIntrusiveCursorMode: Bool = true
+    private var _onSyntheticPointerPassThrough: ((Bool) -> Void)?
+    private var _syntheticPassThroughRectProvider: (() -> CGRect?)?
     private var lastPhysicalMouseAt: CFAbsoluteTime = 0
     private var physicalButtonDownAt: CFAbsoluteTime = 0
     private var isPhysicalButtonDown: Bool = false
@@ -46,6 +48,155 @@ public final class QuartzActionExecutor: @unchecked Sendable {
     public var nonIntrusiveCursorMode: Bool {
         get { stateLock.withLock { _nonIntrusiveCursorMode } }
         set { stateLock.withLock { _nonIntrusiveCursorMode = newValue } }
+    }
+
+    /// Optional hook to temporarily make MiniSkydive's own floating indicator click-through
+    /// during synthetic pointer actions, while keeping physical user clicks hitting the indicator.
+    public var onSyntheticPointerPassThrough: ((Bool) -> Void)? {
+        get { stateLock.withLock { _onSyntheticPointerPassThrough } }
+        set { stateLock.withLock { _onSyntheticPointerPassThrough = newValue } }
+    }
+
+    /// Optional provider returning MiniSkydive's floating panel rect in Quartz global top-left coordinates.
+    /// When set, click-through is enabled only when a synthetic pointer target overlaps the panel.
+    public var syntheticPassThroughRectProvider: (() -> CGRect?)? {
+        get { stateLock.withLock { _syntheticPassThroughRectProvider } }
+        set { stateLock.withLock { _syntheticPassThroughRectProvider = newValue } }
+    }
+
+    public static func shouldEnablePassThrough(
+        for points: [CGPoint],
+        panelQuartzRect: CGRect?,
+        margin: CGFloat = 10
+    ) -> Bool {
+        guard let rect = panelQuartzRect, !rect.isEmpty, !points.isEmpty else { return false }
+        let expanded = rect.insetBy(dx: -margin, dy: -margin)
+        return points.contains { expanded.contains($0) }
+    }
+
+    private func withSyntheticPassThrough<T>(points: [CGPoint], body: () -> T) -> T {
+        let (toggle, rectProvider) = stateLock.withLock {
+            (_onSyntheticPointerPassThrough, _syntheticPassThroughRectProvider)
+        }
+        guard let toggle else { return body() }
+        let needsToggle: Bool
+        if let rectProvider {
+            needsToggle = Self.shouldEnablePassThrough(for: points, panelQuartzRect: rectProvider())
+        } else {
+            needsToggle = true
+        }
+        guard needsToggle else { return body() }
+        toggle(true)
+        usleep(4_000)
+        defer { toggle(false) }
+        return body()
+    }
+
+    private static let axInteractiveRoles: Set<String> = axPressableRoles.union([
+        kAXTextFieldRole as String,
+        kAXTextAreaRole as String,
+        "AXSearchField",
+        kAXComboBoxRole as String,
+    ])
+
+    public struct AXSnapCandidate: Equatable, Sendable {
+        public let rect: CGRect
+        public let role: String
+
+        public init(rect: CGRect, role: String) {
+            self.rect = rect
+            self.role = role
+        }
+    }
+
+    /// Pick the nearest reasonable interactive AX control center within `maxDistance` points
+    /// when a click lands on empty/non-interactive space next to a button, link, or input.
+    public static func selectSnapTarget(
+        origin: CGPoint,
+        candidates: [AXSnapCandidate],
+        maxDistance: CGFloat = 28
+    ) -> CGPoint? {
+        var bestPoint: CGPoint?
+        var bestDist = maxDistance + 0.001
+        for c in candidates {
+            guard axInteractiveRoles.contains(c.role),
+                  c.rect.width >= 8, c.rect.height >= 8,
+                  c.rect.width <= 320, c.rect.height <= 120 else {
+                continue
+            }
+            let center = CGPoint(x: c.rect.midX, y: c.rect.midY)
+            let d = hypot(center.x - origin.x, center.y - origin.y)
+            if d < bestDist {
+                bestDist = d
+                bestPoint = center
+            }
+        }
+        return bestPoint
+    }
+
+    private func axElementInfo(at point: CGPoint) -> (element: AXUIElement, role: String, rect: CGRect)? {
+        let systemWide = AXUIElementCreateSystemWide()
+        var hitRef: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hitRef) == .success,
+              var current = hitRef else {
+            return nil
+        }
+        let selfPID = getpid()
+        for _ in 0..<4 {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(current, &pid) == .success, pid == selfPID {
+                return nil
+            }
+            var roleVal: CFTypeRef?
+            let role = (AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &roleVal) == .success)
+                ? (roleVal as? String)
+                : nil
+            if let role, Self.axInteractiveRoles.contains(role) {
+                var posRef: CFTypeRef?
+                var sizeRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(current, kAXPositionAttribute as CFString, &posRef) == .success,
+                   AXUIElementCopyAttributeValue(current, kAXSizeAttribute as CFString, &sizeRef) == .success,
+                   let posVal = posRef, let sizeVal = sizeRef,
+                   CFGetTypeID(posVal) == AXValueGetTypeID(),
+                   CFGetTypeID(sizeVal) == AXValueGetTypeID() {
+                    var pt = CGPoint.zero
+                    var sz = CGSize.zero
+                    if AXValueGetValue(posVal as! AXValue, .cgPoint, &pt),
+                       AXValueGetValue(sizeVal as! AXValue, .cgSize, &sz) {
+                        return (current, role, CGRect(origin: pt, size: sz))
+                    }
+                }
+            }
+            var parentVal: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentVal) == .success,
+                  let parent = parentVal,
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+                break
+            }
+            current = parent as! AXUIElement
+        }
+        return nil
+    }
+
+    /// If `point` lands on non-interactive empty space, probe a tight ring (12pt & 22pt) for a nearby
+    /// interactive AX control and snap to its center to absorb small vision-model grounding drift.
+    private func snapPointToNearbyAXControl(_ point: CGPoint) -> CGPoint {
+        if axElementInfo(at: point) != nil {
+            return point
+        }
+        let offsets: [(CGFloat, CGFloat)] = [
+            (0, -12), (0, 12), (-12, 0), (12, 0),
+            (0, -22), (0, 22), (-22, 0), (22, 0),
+            (-16, -16), (16, -16), (-16, 16), (16, 16),
+        ]
+        var candidates: [AXSnapCandidate] = []
+        for (dx, dy) in offsets {
+            let probe = CGPoint(x: point.x + dx, y: point.y + dy)
+            if let hit = axElementInfo(at: probe) {
+                candidates.append(AXSnapCandidate(rect: hit.rect, role: hit.role))
+            }
+        }
+        return Self.selectSnapTarget(origin: point, candidates: candidates, maxDistance: 28) ?? point
     }
 
     public static func isReliableAXPressRole(_ role: String?) -> Bool {
@@ -339,9 +490,15 @@ public final class QuartzActionExecutor: @unchecked Sendable {
             return nil
 
         case .click(let x, let y, let btn, let clicks):
-            let pt = Self.mapToDisplayPoint(x: x, y: y, frameSize: frameSize, displayBounds: bounds)
+            let rawPt = Self.mapToDisplayPoint(x: x, y: y, frameSize: frameSize, displayBounds: bounds)
+            let pt: CGPoint = (btn == "left")
+                ? withSyntheticPassThrough(points: [rawPt]) { snapPointToNearbyAXControl(rawPt) }
+                : rawPt
             if nonIntrusive && btn == "left" && clicks == 1 {
-                if tryAXPress(at: pt) {
+                let handledByAX = withSyntheticPassThrough(points: [pt]) {
+                    tryAXPress(at: pt)
+                }
+                if handledByAX {
                     return nil
                 }
             }
@@ -354,34 +511,38 @@ public final class QuartzActionExecutor: @unchecked Sendable {
             }()
             if nonIntrusive {
                 waitForPhysicalMouseIdle()
-                let savedPos = CGEvent(source: nil)?.location
-                CGAssociateMouseAndMouseCursorPosition(0)
-                defer {
-                    if let savedPos {
-                        CGWarpMouseCursorPosition(savedPos)
+                return withSyntheticPassThrough(points: [pt]) {
+                    let savedPos = CGEvent(source: nil)?.location
+                    CGAssociateMouseAndMouseCursorPosition(0)
+                    defer {
+                        if let savedPos {
+                            CGWarpMouseCursorPosition(savedPos)
+                        }
+                        CGAssociateMouseAndMouseCursorPosition(1)
                     }
-                    CGAssociateMouseAndMouseCursorPosition(1)
+                    CGWarpMouseCursorPosition(pt)
+                    usleep(8_000)
+                    for clickIndex in 1...max(1, clicks) {
+                        postMouse(downType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
+                        usleep(18_000)
+                        postMouse(upType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
+                        if clickIndex < clicks { usleep(40_000) }
+                    }
+                    usleep(6_000)
+                    return nil
                 }
-                CGWarpMouseCursorPosition(pt)
-                usleep(8_000)
+            }
+            return withSyntheticPassThrough(points: [pt]) {
+                postMouse(.mouseMoved, at: pt, button: .left)
+                usleep(12_000)
                 for clickIndex in 1...max(1, clicks) {
                     postMouse(downType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
-                    usleep(18_000)
+                    usleep(22_000)
                     postMouse(upType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
-                    if clickIndex < clicks { usleep(40_000) }
+                    if clickIndex < clicks { usleep(45_000) }
                 }
-                usleep(6_000)
                 return nil
             }
-            postMouse(.mouseMoved, at: pt, button: .left)
-            usleep(12_000)
-            for clickIndex in 1...max(1, clicks) {
-                postMouse(downType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
-                usleep(22_000)
-                postMouse(upType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
-                if clickIndex < clicks { usleep(45_000) }
-            }
-            return nil
 
         case .drag(let x1, let y1, let x2, let y2):
             let p1 = Self.mapToDisplayPoint(x: x1, y: y1, frameSize: frameSize, displayBounds: bounds)
@@ -389,53 +550,59 @@ public final class QuartzActionExecutor: @unchecked Sendable {
             if nonIntrusive {
                 waitForPhysicalMouseIdle()
             }
-            let savedPos = nonIntrusive ? CGEvent(source: nil)?.location : nil
-            postMouse(.mouseMoved, at: p1, button: .left)
-            usleep(15_000)
-            postMouse(.leftMouseDown, at: p1, button: .left)
-            usleep(25_000)
-            let steps = 16
-            for i in 1...steps {
-                let t = CGFloat(i) / CGFloat(steps)
-                let cur = CGPoint(x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t)
-                postMouse(.leftMouseDragged, at: cur, button: .left)
-                usleep(8_000)
+            return withSyntheticPassThrough(points: [p1, p2]) {
+                let savedPos = nonIntrusive ? CGEvent(source: nil)?.location : nil
+                postMouse(.mouseMoved, at: p1, button: .left)
+                usleep(15_000)
+                postMouse(.leftMouseDown, at: p1, button: .left)
+                usleep(25_000)
+                let steps = 16
+                for i in 1...steps {
+                    let t = CGFloat(i) / CGFloat(steps)
+                    let cur = CGPoint(x: p1.x + (p2.x - p1.x) * t, y: p1.y + (p2.y - p1.y) * t)
+                    postMouse(.leftMouseDragged, at: cur, button: .left)
+                    usleep(8_000)
+                }
+                postMouse(.leftMouseUp, at: p2, button: .left)
+                if let savedPos {
+                    usleep(8_000)
+                    CGWarpMouseCursorPosition(savedPos)
+                }
+                return nil
             }
-            postMouse(.leftMouseUp, at: p2, button: .left)
-            if let savedPos {
-                usleep(8_000)
-                CGWarpMouseCursorPosition(savedPos)
-            }
-            return nil
 
         case .scroll(let x, let y, let dx, let dy):
             let pt = Self.mapToDisplayPoint(x: x, y: y, frameSize: frameSize, displayBounds: bounds)
             if nonIntrusive {
                 waitForPhysicalMouseIdle()
-                let savedPos = CGEvent(source: nil)?.location
-                CGAssociateMouseAndMouseCursorPosition(0)
-                defer {
-                    if let savedPos {
-                        CGWarpMouseCursorPosition(savedPos)
+                return withSyntheticPassThrough(points: [pt]) {
+                    let savedPos = CGEvent(source: nil)?.location
+                    CGAssociateMouseAndMouseCursorPosition(0)
+                    defer {
+                        if let savedPos {
+                            CGWarpMouseCursorPosition(savedPos)
+                        }
+                        CGAssociateMouseAndMouseCursorPosition(1)
                     }
-                    CGAssociateMouseAndMouseCursorPosition(1)
+                    CGWarpMouseCursorPosition(pt)
+                    usleep(6_000)
+                    if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
+                        ev.setIntegerValueField(.eventSourceUserData, value: MiniSkydiveConstants.syntheticEventTag)
+                        ev.post(tap: .cghidEventTap)
+                    }
+                    usleep(6_000)
+                    return nil
                 }
-                CGWarpMouseCursorPosition(pt)
-                usleep(6_000)
+            }
+            return withSyntheticPassThrough(points: [pt]) {
+                postMouse(.mouseMoved, at: pt, button: .left)
+                usleep(10_000)
                 if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
                     ev.setIntegerValueField(.eventSourceUserData, value: MiniSkydiveConstants.syntheticEventTag)
                     ev.post(tap: .cghidEventTap)
                 }
-                usleep(6_000)
                 return nil
             }
-            postMouse(.mouseMoved, at: pt, button: .left)
-            usleep(10_000)
-            if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
-                ev.setIntegerValueField(.eventSourceUserData, value: MiniSkydiveConstants.syntheticEventTag)
-                ev.post(tap: .cghidEventTap)
-            }
-            return nil
 
         case .typeText(let text):
             let utf16 = Array(text.utf16)

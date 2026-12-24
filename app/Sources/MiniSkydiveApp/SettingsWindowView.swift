@@ -226,14 +226,15 @@ struct SettingsWindowView: View {
                     }
                 }
 
-                HStack {
-                    Text("Request Timeout")
-                    Slider(value: $vm.backendConfig.llmTimeoutS, in: 10...300, step: 5)
-                    Text("\(Int(vm.backendConfig.llmTimeoutS)) s")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Request Timeout",
+                    value: $vm.backendConfig.llmTimeoutS,
+                    in: 10...300,
+                    step: 5,
+                    decimals: 0,
+                    unit: "s",
+                    fieldWidth: 52
+                )
 
                 Text("Automatically adapts official thinking parameters for OpenRouter, OpenAI, Gemini, DeepSeek, DashScope, SiliconFlow, and local vLLM.")
                     .font(.caption)
@@ -356,14 +357,15 @@ struct SettingsWindowView: View {
 
                     Toggle("Two-pass nonstream refinement", isOn: $vm.backendConfig.asrVolcEnableNonstream)
 
-                    HStack {
-                        Text("Idle Auto-Disconnect")
-                        Slider(value: $vm.backendConfig.asrVolcIdleDisconnectS, in: 1.5...15.0, step: 0.5)
-                        Text(String(format: "%.1f s", vm.backendConfig.asrVolcIdleDisconnectS))
-                            .font(.system(.body, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 48, alignment: .trailing)
-                    }
+                    EditableSliderRow(
+                        "Idle Auto-Disconnect",
+                        value: $vm.backendConfig.asrVolcIdleDisconnectS,
+                        in: 1.5...15.0,
+                        step: 0.5,
+                        decimals: 1,
+                        unit: "s",
+                        fieldWidth: 52
+                    )
 
                     Text("Local VAD opens the stream when you speak and closes it after idle silence to avoid billing during quiet periods.")
                         .font(.caption)
@@ -383,14 +385,15 @@ struct SettingsWindowView: View {
                             Button("Clear") { vm.applyConfig(clearASRToken: true) }
                         }
                     }
-                    HStack {
-                        Text("ASR Timeout")
-                        Slider(value: $vm.backendConfig.asrTimeoutS, in: 3...120, step: 1)
-                        Text("\(Int(vm.backendConfig.asrTimeoutS)) s")
-                            .font(.system(.body, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 48, alignment: .trailing)
-                    }
+                    EditableSliderRow(
+                        "ASR Timeout",
+                        value: $vm.backendConfig.asrTimeoutS,
+                        in: 3...120,
+                        step: 1,
+                        decimals: 0,
+                        unit: "s",
+                        fieldWidth: 52
+                    )
                 }
             }
 
@@ -402,23 +405,25 @@ struct SettingsWindowView: View {
                 }
                 .pickerStyle(.segmented)
 
-                HStack {
-                    Text("Silero Speech Threshold")
-                    Slider(value: $vm.backendConfig.vadSileroThreshold, in: 0.10...0.95, step: 0.05)
-                    Text(String(format: "%.2f", vm.backendConfig.vadSileroThreshold))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Silero Speech Threshold",
+                    value: $vm.backendConfig.vadSileroThreshold,
+                    in: 0.10...0.95,
+                    step: 0.05,
+                    decimals: 2,
+                    unit: "",
+                    fieldWidth: 56
+                )
 
-                HStack {
-                    Text("Energy Floor (dBFS)")
-                    Slider(value: $vm.backendConfig.vadSpeechDbfs, in: -80...(-10), step: 1)
-                    Text("\(Int(vm.backendConfig.vadSpeechDbfs)) dB")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 56, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Energy Floor (dBFS)",
+                    value: $vm.backendConfig.vadSpeechDbfs,
+                    in: -80...(-10),
+                    step: 1,
+                    decimals: 0,
+                    unit: "dB",
+                    fieldWidth: 52
+                )
 
                 Stepper(value: $vm.backendConfig.vadStartMs, in: 30...1000, step: 30) {
                     HStack {
@@ -474,37 +479,23 @@ struct SettingsWindowView: View {
     private var visionAgentTab: some View {
         Form {
             Section("Screen Capture") {
-                HStack {
-                    Text("Max Screenshot Edge")
-                    Slider(
-                        value: Binding(
-                            get: { Double(vm.backendConfig.captureMaxEdge) },
-                            set: { vm.backendConfig.captureMaxEdge = Int($0.rounded()) }
-                        ),
-                        in: 640...3840,
-                        step: 64
-                    )
-                    Text("\(vm.backendConfig.captureMaxEdge) px")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 66, alignment: .trailing)
-                }
+                EditableIntSliderRow(
+                    "Max Screenshot Edge",
+                    value: $vm.backendConfig.captureMaxEdge,
+                    in: 640...3840,
+                    step: 64,
+                    unit: "px",
+                    fieldWidth: 62
+                )
 
-                HStack {
-                    Text("JPEG Quality")
-                    Slider(
-                        value: Binding(
-                            get: { Double(vm.backendConfig.captureJpegQuality) },
-                            set: { vm.backendConfig.captureJpegQuality = Int($0.rounded()) }
-                        ),
-                        in: 30...95,
-                        step: 1
-                    )
-                    Text("\(vm.backendConfig.captureJpegQuality)%")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableIntSliderRow(
+                    "JPEG Quality",
+                    value: $vm.backendConfig.captureJpegQuality,
+                    in: 30...95,
+                    step: 1,
+                    unit: "%",
+                    fieldWidth: 52
+                )
 
                 Picker("Coordinate Space", selection: $vm.backendConfig.agentCoordSpace) {
                     Text("Pixel").tag("pixel")
@@ -517,50 +508,57 @@ struct SettingsWindowView: View {
                 Toggle("Enable proactive screen-change watch", isOn: $vm.backendConfig.agentProactiveScreenWatch)
                 Toggle("Auto capture screen frames", isOn: $vm.backendConfig.agentAutoCaptureScreen)
 
-                HStack {
-                    Text("Min Watch Interval")
-                    Slider(value: $vm.backendConfig.agentWatchMinIntervalS, in: 0.1...5.0, step: 0.1)
-                    Text(String(format: "%.1f s", vm.backendConfig.agentWatchMinIntervalS))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Min Watch Interval",
+                    value: $vm.backendConfig.agentWatchMinIntervalS,
+                    in: 0.1...5.0,
+                    step: 0.1,
+                    decimals: 1,
+                    unit: "s",
+                    fieldWidth: 52
+                )
 
-                HStack {
-                    Text("Screen Change Threshold")
-                    Slider(value: $vm.backendConfig.agentWatchMinChangeRatio, in: 0.005...0.30, step: 0.005)
-                    Text(String(format: "%.1f%%", vm.backendConfig.agentWatchMinChangeRatio * 100))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 52, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Screen Change Threshold",
+                    value: $vm.backendConfig.agentWatchMinChangeRatio,
+                    in: 0.005...0.30,
+                    step: 0.005,
+                    displayMultiplier: 100.0,
+                    decimals: 1,
+                    unit: "%",
+                    fieldWidth: 54
+                )
 
-                HStack {
-                    Text("Post-Action Cooldown")
-                    Slider(value: $vm.backendConfig.agentWatchPostActionCooldownS, in: 0.1...5.0, step: 0.1)
-                    Text(String(format: "%.1f s", vm.backendConfig.agentWatchPostActionCooldownS))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Post-Action Cooldown",
+                    value: $vm.backendConfig.agentWatchPostActionCooldownS,
+                    in: 0.1...5.0,
+                    step: 0.1,
+                    decimals: 1,
+                    unit: "s",
+                    fieldWidth: 52
+                )
 
-                HStack {
-                    Text("Active Stream Interval")
-                    Slider(value: $vm.backendConfig.agentActiveStreamMinIntervalS, in: 0.05...1.0, step: 0.01)
-                    Text(String(format: "%.2f s", vm.backendConfig.agentActiveStreamMinIntervalS))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 54, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Active Stream Interval",
+                    value: $vm.backendConfig.agentActiveStreamMinIntervalS,
+                    in: 0.05...1.0,
+                    step: 0.01,
+                    decimals: 2,
+                    unit: "s",
+                    fieldWidth: 56
+                )
 
-                HStack {
-                    Text("Active Stream Change Threshold")
-                    Slider(value: $vm.backendConfig.agentActiveStreamMinChangeRatio, in: 0.005...0.30, step: 0.005)
-                    Text(String(format: "%.1f%%", vm.backendConfig.agentActiveStreamMinChangeRatio * 100))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 52, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Active Stream Change Threshold",
+                    value: $vm.backendConfig.agentActiveStreamMinChangeRatio,
+                    in: 0.005...0.30,
+                    step: 0.005,
+                    displayMultiplier: 100.0,
+                    decimals: 1,
+                    unit: "%",
+                    fieldWidth: 54
+                )
 
                 Stepper(value: $vm.backendConfig.agentThinkFrameIntervalMs, in: 50...2000, step: 20) {
                     HStack {
@@ -637,14 +635,15 @@ struct SettingsWindowView: View {
                 Toggle("Allow slow model to run Bash commands", isOn: $vm.backendConfig.agentAllowSlowBash)
 
                 if vm.backendConfig.agentAllowSlowBash {
-                    HStack {
-                        Text("Bash Command Timeout")
-                        Slider(value: $vm.backendConfig.agentSlowBashTimeoutS, in: 5...300, step: 5)
-                        Text("\(Int(vm.backendConfig.agentSlowBashTimeoutS)) s")
-                            .font(.system(.body, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 48, alignment: .trailing)
-                    }
+                    EditableSliderRow(
+                        "Bash Command Timeout",
+                        value: $vm.backendConfig.agentSlowBashTimeoutS,
+                        in: 5...300,
+                        step: 5,
+                        decimals: 0,
+                        unit: "s",
+                        fieldWidth: 52
+                    )
 
                     Stepper(value: $vm.backendConfig.agentSlowMaxToolRounds, in: 1...50, step: 1) {
                         HStack {
@@ -687,32 +686,38 @@ struct SettingsWindowView: View {
                     }
                 }
 
-                HStack {
-                    Text("Eviction Threshold")
-                    Slider(value: $vm.backendConfig.contextEvictHighRatio, in: 0.50...0.98, step: 0.05)
-                    Text("\(Int((vm.backendConfig.contextEvictHighRatio * 100).rounded()))%")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Eviction Threshold",
+                    value: $vm.backendConfig.contextEvictHighRatio,
+                    in: 0.50...0.98,
+                    step: 0.05,
+                    displayMultiplier: 100.0,
+                    decimals: 0,
+                    unit: "%",
+                    fieldWidth: 50
+                )
 
-                HStack {
-                    Text("Idle Rollover Threshold")
-                    Slider(value: $vm.backendConfig.contextRolloverIdleRatio, in: 0.40...0.95, step: 0.05)
-                    Text("\(Int((vm.backendConfig.contextRolloverIdleRatio * 100).rounded()))%")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Idle Rollover Threshold",
+                    value: $vm.backendConfig.contextRolloverIdleRatio,
+                    in: 0.40...0.95,
+                    step: 0.05,
+                    displayMultiplier: 100.0,
+                    decimals: 0,
+                    unit: "%",
+                    fieldWidth: 50
+                )
 
-                HStack {
-                    Text("Target Retention Ratio")
-                    Slider(value: $vm.backendConfig.contextEvictTargetRatio, in: 0.20...0.85, step: 0.05)
-                    Text("\(Int((vm.backendConfig.contextEvictTargetRatio * 100).rounded()))%")
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 48, alignment: .trailing)
-                }
+                EditableSliderRow(
+                    "Target Retention Ratio",
+                    value: $vm.backendConfig.contextEvictTargetRatio,
+                    in: 0.20...0.85,
+                    step: 0.05,
+                    displayMultiplier: 100.0,
+                    decimals: 0,
+                    unit: "%",
+                    fieldWidth: 50
+                )
 
                 Toggle("Compact evicted history into summary", isOn: $vm.backendConfig.contextCompactEvictedSummary)
                 Toggle("Pre-warm KV cache after rollover", isOn: $vm.backendConfig.contextPrefillOnRollover)
@@ -832,6 +837,14 @@ struct SettingsWindowView: View {
             }
 
             Section("Behavior") {
+                Picker("Indicator Style", selection: $vm.indicatorStyle) {
+                    Text("Top Circular Indicator (New)").tag(FloatingIndicatorStyle.orb)
+                    Text("Bottom Companion Bar (Classic)").tag(FloatingIndicatorStyle.bar)
+                }
+                .pickerStyle(.segmented)
+                Text("Left-click the top indicator to start/pause voice, right-click for menu; model clicks pass through automatically.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("Allow desktop control (Drive mode)", isOn: $vm.driveMode)
                 Toggle("Non-intrusive cursor mode (avoid stealing mouse)", isOn: $vm.nonIntrusiveCursorMode)
                 Text("Prefers Accessibility clicks without moving the pointer, restores your cursor after fallback clicks, and yields while you move the mouse.")
@@ -1027,5 +1040,133 @@ private struct ShortcutRecorderRow: View {
             NSEvent.removeMonitor(mon)
             monitor = nil
         }
+    }
+}
+
+private struct EditableSliderRow: View {
+    let title: LocalizedStringKey
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let displayMultiplier: Double
+    let decimals: Int
+    let unit: String
+    let fieldWidth: CGFloat
+
+    @State private var draft: String = ""
+    @FocusState private var isFocused: Bool
+
+    init(
+        _ title: LocalizedStringKey,
+        value: Binding<Double>,
+        in range: ClosedRange<Double>,
+        step: Double,
+        displayMultiplier: Double = 1.0,
+        decimals: Int = 0,
+        unit: String = "",
+        fieldWidth: CGFloat = 56
+    ) {
+        self.title = title
+        self._value = value
+        self.range = range
+        self.step = step
+        self.displayMultiplier = displayMultiplier
+        self.decimals = decimals
+        self.unit = unit
+        self.fieldWidth = fieldWidth
+    }
+
+    private func formatted(_ raw: Double) -> String {
+        let shown = raw * displayMultiplier
+        if decimals == 0 {
+            return "\(Int(shown.rounded()))"
+        }
+        return String(format: "%.\(decimals)f", shown)
+    }
+
+    private func commitDraft() {
+        let cleaned = draft
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "%", with: "")
+            .replacingOccurrences(of: "px", with: "")
+            .replacingOccurrences(of: "dB", with: "")
+            .replacingOccurrences(of: "s", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = Double(cleaned), parsed.isFinite {
+            let scaled = parsed / displayMultiplier
+            value = min(max(scaled, range.lowerBound), range.upperBound)
+        }
+        draft = formatted(value)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+            Slider(value: $value, in: range, step: step)
+            HStack(spacing: 3) {
+                TextField("", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(width: fieldWidth)
+                    .focused($isFocused)
+                    .onSubmit { commitDraft() }
+                    .onChange(of: isFocused) { focused in
+                        if !focused { commitDraft() }
+                    }
+                if !unit.isEmpty {
+                    Text(unit)
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                }
+            }
+        }
+        .onAppear { draft = formatted(value) }
+        .onChange(of: value) { newVal in
+            if !isFocused {
+                draft = formatted(newVal)
+            }
+        }
+    }
+}
+
+private struct EditableIntSliderRow: View {
+    let title: LocalizedStringKey
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    let step: Int
+    let unit: String
+    let fieldWidth: CGFloat
+
+    init(
+        _ title: LocalizedStringKey,
+        value: Binding<Int>,
+        in range: ClosedRange<Int>,
+        step: Int = 1,
+        unit: String = "",
+        fieldWidth: CGFloat = 58
+    ) {
+        self.title = title
+        self._value = value
+        self.range = range
+        self.step = step
+        self.unit = unit
+        self.fieldWidth = fieldWidth
+    }
+
+    var body: some View {
+        EditableSliderRow(
+            title,
+            value: Binding(
+                get: { Double(value) },
+                set: { value = Int($0.rounded()) }
+            ),
+            in: Double(range.lowerBound)...Double(range.upperBound),
+            step: Double(step),
+            decimals: 0,
+            unit: unit,
+            fieldWidth: fieldWidth
+        )
     }
 }

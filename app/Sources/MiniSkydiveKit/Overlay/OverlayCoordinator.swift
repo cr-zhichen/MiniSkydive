@@ -142,11 +142,52 @@ public final class OverlayController {
     }
 
     private func syncScreenGeometry() {
-        guard let panel = canvasPanel, let scr = NSScreen.main ?? NSScreen.screens.first else { return }
-        self.screen = scr
-        if panel.frame != scr.frame {
-            panel.setFrame(scr.frame, display: true)
+        let target: NSScreen?
+        if let current = self.screen,
+           let curNum = (current.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value,
+           let matched = Self.screen(forDisplayID: CGDirectDisplayID(curNum)) {
+            target = matched
+        } else {
+            target = NSScreen.main ?? NSScreen.screens.first
         }
+        guard let scr = target else { return }
+        applyScreen(scr)
+    }
+
+    /// Look up the AppKit `NSScreen` matching a Quartz `CGDirectDisplayID`.
+    public static func screen(forDisplayID displayId: CGDirectDisplayID) -> NSScreen? {
+        NSScreen.screens.first { scr in
+            let num = (scr.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+            return num == displayId
+        }
+    }
+
+    /// Move the full-screen overlay, virtual cursor, captions, and ink toolbar onto `displayId`.
+    public func moveToDisplay(_ displayId: CGDirectDisplayID) {
+        guard let target = Self.screen(forDisplayID: displayId) else { return }
+        if let cur = screen,
+           let curNum = (cur.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value,
+           curNum == displayId,
+           canvasPanel?.frame == target.frame {
+            return
+        }
+        if canvasPanel == nil {
+            install(on: target)
+            return
+        }
+        applyScreen(target)
+    }
+
+    private func applyScreen(_ scr: NSScreen) {
+        self.screen = scr
+        if let panel = canvasPanel, panel.frame != scr.frame {
+            hideVirtualCursor()
+            panel.setFrame(scr.frame, display: true)
+            rootView?.frame = NSRect(origin: .zero, size: scr.frame.size)
+        }
+        toolbar?.move(to: scr)
+        let avoidFrame = (floatingBarWindow?.isVisible == true) ? floatingBarWindow?.frame : nil
+        subtitlePlatter?.position(in: scr.visibleFrame, avoiding: avoidFrame)
     }
 
     /// Return Quartz global display bounds (top-left origin) for an AppKit `NSScreen`.
@@ -165,6 +206,50 @@ public final class OverlayController {
         CGPoint(
             x: globalTopLeft.x - displayBounds.minX,
             y: displayBounds.height - (globalTopLeft.y - displayBounds.minY)
+        )
+    }
+
+    /// Compute the AppKit window frame for the floating indicator (`orb` anchored at top-center,
+    /// `bar` anchored at bottom-center) inside a target screen's `visibleFrame`.
+    public static func floatingPanelRect(
+        style: FloatingIndicatorStyle,
+        visibleFrame: CGRect,
+        barHeight: CGFloat = 86,
+        orbSize: CGSize = CGSize(width: 56, height: 56)
+    ) -> CGRect {
+        switch style {
+        case .orb:
+            let width = max(56, min(420, ceil(orbSize.width)))
+            let height = max(56, min(280, ceil(orbSize.height)))
+            return CGRect(
+                x: round(visibleFrame.midX - width / 2),
+                y: round(visibleFrame.maxY + 4 - height),
+                width: width,
+                height: height
+            )
+        case .bar:
+            let width: CGFloat = 596
+            let height = max(82, min(680, ceil(barHeight)))
+            return CGRect(
+                x: round(visibleFrame.midX - width / 2),
+                y: round(visibleFrame.minY + 18),
+                width: width,
+                height: height
+            )
+        }
+    }
+
+    /// Convert an AppKit global window rect (bottom-left origin) to Quartz global coordinates (top-left origin
+    /// relative to the primary display).
+    public static func quartzGlobalRect(
+        forAppKitFrame appKitFrame: CGRect,
+        primaryScreenHeight: CGFloat
+    ) -> CGRect {
+        CGRect(
+            x: appKitFrame.minX,
+            y: primaryScreenHeight - appKitFrame.maxY,
+            width: appKitFrame.width,
+            height: appKitFrame.height
         )
     }
 
@@ -419,12 +504,12 @@ public final class OverlayController {
         if shape == "label" {
             if let text = instruction.text, !text.isEmpty,
                let pt = Self.projectLabelPoint(instruction: instruction, displaySize: displaySize) {
-                let fontSize = min(28.0, max(17.0, displaySize.width / 83.0))
+                let fontSize = min(17.0, max(14.5, displaySize.width / 115.0))
                 labelLayer?.add(
                     text: text,
                     at: pt,
                     background: instruction.bg,
-                    target: nil,
+                    target: pt,
                     color: InkPalette.color(instruction.color),
                     fontSize: fontSize,
                     ttlMs: effectiveTTL > 0 ? effectiveTTL : nil
