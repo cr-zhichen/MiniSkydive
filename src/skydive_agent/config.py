@@ -76,9 +76,11 @@ class LLMConfig:
     fallback_api_key_cleared: bool = False
     timeout_s: float = 60.0
     action_max_tokens: int = 768
+    action_reasoning_effort: str = "none"
+    action_thinking_budget: int = 0
     reflect_max_tokens: int = 6144
     reflect_reasoning_effort: str = "low"
-    reflect_effort_int: int | None = 25
+    reflect_thinking_budget: int = 0
 
     def fallback_api_key(self) -> str | None:
         if self.fallback_api_key_cleared:
@@ -256,8 +258,11 @@ _PERSISTED_CONFIG_FIELDS: dict[str, tuple[str, ...]] = {
         "fallback_model",
         "timeout_s",
         "action_max_tokens",
+        "action_reasoning_effort",
+        "action_thinking_budget",
         "reflect_max_tokens",
         "reflect_reasoning_effort",
+        "reflect_thinking_budget",
     ),
     "asr": (
         "mode",

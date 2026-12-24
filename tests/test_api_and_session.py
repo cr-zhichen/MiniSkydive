@@ -238,8 +238,11 @@ def test_full_config_update_persistence_and_history_clear(tmp_path, monkeypatch)
                     "api_key": "sk-secret-primary",
                     "timeout_s": 999,
                     "action_max_tokens": 1024,
+                    "action_reasoning_effort": "minimal",
+                    "action_thinking_budget": 512,
                     "reflect_max_tokens": 8192,
                     "reflect_reasoning_effort": "high",
+                    "reflect_thinking_budget": 4096,
                     "fallback_base_url": "https://fallback.example/v1",
                     "fallback_model": "vlm-mini",
                     "fallback_api_key": "sk-secret-fallback",
@@ -296,7 +299,10 @@ def test_full_config_update_persistence_and_history_clear(tmp_path, monkeypatch)
         assert resp.status_code == 200
         body = resp.json()
         assert body["llm"]["timeout_s"] == 300.0
+        assert body["llm"]["action_reasoning_effort"] == "minimal"
+        assert body["llm"]["action_thinking_budget"] == 512
         assert body["llm"]["reflect_reasoning_effort"] == "high"
+        assert body["llm"]["reflect_thinking_budget"] == 4096
         assert body["llm"]["has_fallback_api_key"] is True
         assert body["asr"]["language"] == "zh"
         assert body["asr"]["timeout_s"] == 3.0
@@ -317,7 +323,10 @@ def test_full_config_update_persistence_and_history_clear(tmp_path, monkeypatch)
         reloaded = load_config(None, user_config_path=user_cfg_path)
         assert reloaded.llm.model == "vlm-pro"
         assert reloaded.llm.fallback_model == "vlm-mini"
+        assert reloaded.llm.action_reasoning_effort == "minimal"
+        assert reloaded.llm.action_thinking_budget == 512
         assert reloaded.llm.reflect_reasoning_effort == "high"
+        assert reloaded.llm.reflect_thinking_budget == 4096
         assert reloaded.asr.language == "zh"
         assert reloaded.vad.hangover_ms == 500
         assert reloaded.agent.allow_slow_bash is False
