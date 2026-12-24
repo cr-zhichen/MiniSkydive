@@ -381,6 +381,13 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
     public var asrHasToken: Bool
     public var asrLanguage: String
     public var asrTimeoutS: Double
+    public var asrVolcEndpoint: String
+    public var asrVolcResourceId: String
+    public var asrHasVolcApiKey: Bool
+    public var asrVolcEndWindowSizeMs: Int
+    public var asrVolcForceToSpeechMs: Int
+    public var asrVolcEnableNonstream: Bool
+    public var asrVolcIdleDisconnectS: Double
 
     // VAD
     public var vadBackend: String
@@ -449,6 +456,13 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         asrHasToken: Bool = false,
         asrLanguage: String = "",
         asrTimeoutS: Double = 15.0,
+        asrVolcEndpoint: String = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+        asrVolcResourceId: String = "volc.seedasr.sauc.duration",
+        asrHasVolcApiKey: Bool = false,
+        asrVolcEndWindowSizeMs: Int = 700,
+        asrVolcForceToSpeechMs: Int = 1000,
+        asrVolcEnableNonstream: Bool = true,
+        asrVolcIdleDisconnectS: Double = 4.0,
         vadBackend: String = "silero",
         vadSileroThreshold: Double = 0.50,
         vadSpeechDbfs: Double = -50.0,
@@ -510,6 +524,13 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         self.asrHasToken = asrHasToken
         self.asrLanguage = asrLanguage
         self.asrTimeoutS = asrTimeoutS
+        self.asrVolcEndpoint = asrVolcEndpoint
+        self.asrVolcResourceId = asrVolcResourceId
+        self.asrHasVolcApiKey = asrHasVolcApiKey
+        self.asrVolcEndWindowSizeMs = asrVolcEndWindowSizeMs
+        self.asrVolcForceToSpeechMs = asrVolcForceToSpeechMs
+        self.asrVolcEnableNonstream = asrVolcEnableNonstream
+        self.asrVolcIdleDisconnectS = asrVolcIdleDisconnectS
         self.vadBackend = vadBackend
         self.vadSileroThreshold = vadSileroThreshold
         self.vadSpeechDbfs = vadSpeechDbfs

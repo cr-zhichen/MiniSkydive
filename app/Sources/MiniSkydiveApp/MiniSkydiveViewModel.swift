@@ -15,6 +15,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     private let llmKeyAccount = "vision_llm_api_key"
     private let fallbackLLMKeyAccount = "fallback_llm_api_key"
     private let asrKeyAccount = "remote_asr_api_key"
+    private let volcASRKeyAccount = "volc_asr_api_key"
 
     enum ShortcutKind {
         case toggleVoice
@@ -85,11 +86,13 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var fallbackLLMTokenInput: String = ""
     @Published var hasSavedFallbackLLMToken: Bool = false
 
-    @Published var asrMode: String = "local" // "local" | "http"
+    @Published var asrMode: String = "local" // "local" | "volcengine" | "http"
     @Published var asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
     @Published var asrModel: String = "FunAudioLLM/SenseVoiceSmall"
     @Published var asrTokenInput: String = ""
     @Published var hasSavedASRToken: Bool = false
+    @Published var volcASRApiKeyInput: String = ""
+    @Published var hasSavedVolcASRApiKey: Bool = false
 
     // Local macOS Audio, Language & Shortcut preferences
     @Published var availableMicDevices: [AudioInputDevice] = []
@@ -187,6 +190,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil
         self.hasSavedFallbackLLMToken = KeychainStore.load(account: fallbackLLMKeyAccount) != nil
         self.hasSavedASRToken = KeychainStore.load(account: asrKeyAccount) != nil
+        self.hasSavedVolcASRApiKey = KeychainStore.load(account: volcASRKeyAccount) != nil
 
         self.selectedMicDeviceUID = defaults.string(forKey: "ms.micDeviceUID") ?? ""
         self.echoCancellationEnabled = defaults.object(forKey: "ms.echoCancellation") == nil ? true : defaults.bool(forKey: "ms.echoCancellation")
@@ -330,6 +334,12 @@ final class MiniSkydiveViewModel: ObservableObject {
                 env["SKYDIVE_ASR_TOKEN"] = cleanAsrTok
             }
         }
+        if let volcKey = KeychainStore.load(account: volcASRKeyAccount) {
+            let cleanVolcKey = Self.sanitizeASCIIIdentifier(volcKey)
+            if !cleanVolcKey.isEmpty {
+                env["SKYDIVE_VOLC_ASR_API_KEY"] = cleanVolcKey
+            }
+        }
 
         Task {
             let outcome = await brainLauncher.ensureRunning(
@@ -367,6 +377,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         asrEndpoint = cfg.asrEndpoint
         asrModel = cfg.asrModel
         hasSavedASRToken = cfg.asrHasToken || (KeychainStore.load(account: asrKeyAccount) != nil)
+        hasSavedVolcASRApiKey = cfg.asrHasVolcApiKey || (KeychainStore.load(account: volcASRKeyAccount) != nil)
         session.screenCapture.updateCaptureQuality(maxEdge: cfg.captureMaxEdge, jpegQuality: cfg.captureJpegQuality)
     }
 
@@ -501,17 +512,21 @@ final class MiniSkydiveViewModel: ObservableObject {
     func applyConfig(
         clearLLMToken: Bool = false,
         clearFallbackLLMToken: Bool = false,
-        clearASRToken: Bool = false
+        clearASRToken: Bool = false,
+        clearVolcASRApiKey: Bool = false
     ) {
         llmBaseURL = Self.sanitizeASCIIIdentifier(llmBaseURL)
         llmModel = Self.sanitizeASCIIIdentifier(llmModel)
         backendConfig.llmFallbackBaseURL = Self.sanitizeASCIIIdentifier(backendConfig.llmFallbackBaseURL)
         backendConfig.llmFallbackModel = Self.sanitizeASCIIIdentifier(backendConfig.llmFallbackModel)
+        backendConfig.asrVolcEndpoint = Self.sanitizeASCIIIdentifier(backendConfig.asrVolcEndpoint)
+        backendConfig.asrVolcResourceId = Self.sanitizeASCIIIdentifier(backendConfig.asrVolcResourceId)
         asrEndpoint = Self.sanitizeASCIIIdentifier(asrEndpoint)
         asrModel = Self.sanitizeASCIIIdentifier(asrModel)
         let newLLMTok = Self.sanitizeASCIIIdentifier(llmTokenInput)
         let newFallbackTok = Self.sanitizeASCIIIdentifier(fallbackLLMTokenInput)
         let newASRTok = Self.sanitizeASCIIIdentifier(asrTokenInput)
+        let newVolcKey = Self.sanitizeASCIIIdentifier(volcASRApiKeyInput)
 
         if clearLLMToken {
             KeychainStore.delete(account: llmKeyAccount)
@@ -543,6 +558,16 @@ final class MiniSkydiveViewModel: ObservableObject {
             hasSavedASRToken = true
         }
 
+        if clearVolcASRApiKey {
+            KeychainStore.delete(account: volcASRKeyAccount)
+            volcASRApiKeyInput = ""
+            hasSavedVolcASRApiKey = false
+        } else if !newVolcKey.isEmpty {
+            KeychainStore.save(account: volcASRKeyAccount, secret: newVolcKey)
+            volcASRApiKeyInput = ""
+            hasSavedVolcASRApiKey = true
+        }
+
         var cfg = backendConfig
         cfg.llmDialect = llmDialect
         cfg.llmBaseURL = llmBaseURL
@@ -558,6 +583,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         let effectiveLLMTok: String? = clearLLMToken ? nil : (newLLMTok.isEmpty ? nil : newLLMTok)
         let effectiveFallbackTok: String? = clearFallbackLLMToken ? nil : (newFallbackTok.isEmpty ? nil : newFallbackTok)
         let effectiveASRTok: String? = clearASRToken ? nil : (newASRTok.isEmpty ? nil : newASRTok)
+        let effectiveVolcKey: String? = clearVolcASRApiKey ? nil : (newVolcKey.isEmpty ? nil : newVolcKey)
 
         Task {
             let result = await SkydiveSessionClient.postRuntimeConfig(
@@ -568,7 +594,9 @@ final class MiniSkydiveViewModel: ObservableObject {
                 fallbackLLMToken: effectiveFallbackTok,
                 clearFallbackLLMToken: clearFallbackLLMToken,
                 asrToken: effectiveASRTok,
-                clearASRToken: clearASRToken
+                clearASRToken: clearASRToken,
+                volcASRApiKey: effectiveVolcKey,
+                clearVolcASRApiKey: clearVolcASRApiKey
             )
             self.isSavingConfig = false
             switch result {

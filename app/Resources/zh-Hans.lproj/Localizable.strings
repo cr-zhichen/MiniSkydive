@@ -67,6 +67,10 @@
 "Cut" = "剪切";
 "Detected ADB devices: %@" = "检测到的 ADB 设备：%@";
 "Dismiss" = "关闭提示";
+"Doubao 1.0 Duration (volc.bigasr.sauc.duration)" = "豆包 1.0 按时长（volc.bigasr.sauc.duration）";
+"Doubao 2.0 Concurrent (volc.seedasr.sauc.concurrent)" = "豆包 2.0 并发版（volc.seedasr.sauc.concurrent）";
+"Doubao 2.0 Duration (volc.seedasr.sauc.duration)" = "豆包 2.0 按时长（volc.seedasr.sauc.duration）";
+"Doubao Stream" = "豆包流式";
 "Draw on Screen (%@)" = "屏幕标注（%@）";
 "Draw on Screen (⌥D)" = "屏幕标注（⌥D）";
 "Early Action Min Characters" = "预执行最少字数";
@@ -99,6 +103,7 @@
 "High" = "高";
 "History Cleanup" = "历史清理";
 "History Directory" = "历史存储目录";
+"Idle Auto-Disconnect" = "静音自动断连";
 "Idle Rollover Threshold" = "空闲滚动比例";
 "Input Device" = "输入设备";
 "Interface Language" = "界面语言";
@@ -114,6 +119,7 @@
 "Language" = "语言";
 "Let model see MiniSkydive's own windows" = "允许模型看到 MiniSkydive 自身窗口";
 "Local" = "本地";
+"Local VAD opens the stream when you speak and closes it after idle silence to avoid billing during quiet periods." = "本地 VAD 检测到开口时自动建连推流，长时间静音后自动断开，静默期不计费。";
 "Low" = "低";
 "Marker" = "荧光笔";
 "Max Context Tokens" = "最大上下文 Token";
@@ -127,6 +133,7 @@
 "Microphone access denied — enable MiniSkydive in System Settings → Microphone, then Relaunch." = "麦克风权限未授予。请在系统设置中开启麦克风权限，然后重新启动应用。";
 "Microphone access required for live voice control." = "实时语音控制需要麦克风权限。";
 "Min Watch Interval" = "监控最小间隔";
+"Min Utterance Before Finalize" = "判停前最短语音时长";
 "MiniSkydive Settings" = "MiniSkydive 设置";
 "MiniSkydive Task History" = "MiniSkydive 任务历史";
 "Minimal" = "极简";
@@ -148,6 +155,7 @@
 "Partial Update Interval" = "中间转写刷新间隔";
 "Paste" = "粘贴";
 "Pause 7×24 voice & screen watch immediately" = "立即暂停持续语音和屏幕观察";
+"Pause to Finalize" = "句末停顿判停时长";
 "Pen" = "画笔";
 "Permanently removes saved task logs, memory history, and screenshots." = "永久删除已保存的任务记录、记忆历史和截图文件。";
 "Permissions" = "权限";
@@ -156,6 +164,7 @@
 "Post-Action Cooldown" = "操作后监控冷却";
 "Post-Action Settle Delay" = "动作后等待稳定";
 "Pre-warm KV cache after rollover" = "滚动后立即预热 KV 缓存";
+"Preset" = "预设";
 "Press shortcut…" = "请按下快捷键…";
 "Proactive Screen Watch" = "主动画面监控";
 "Protocol" = "协议";
@@ -184,6 +193,8 @@
 "Required for live vision context and proactive screen watch." = "实时识别和主动观察屏幕所需。";
 "Required to click, type, scroll, and execute shortcuts on macOS." = "在 macOS 中点击、输入、滚动和执行快捷键所需。";
 "Reserved Output Tokens" = "预留输出 Token";
+"Resource" = "资源 ID";
+"Resource ID" = "资源 ID";
 "Reset Defaults" = "恢复默认";
 "Restore recent memory on launch" = "启动时恢复近期记忆";
 "Retry" = "重试";
@@ -237,6 +248,7 @@
 "Toggle Live Voice (⌃Space)" = "开启／暂停实时语音（⌃Space）";
 "Toggle interactive Metal screen drawing mode" = "开启或关闭屏幕标注模式";
 "Tool" = "工具";
+"Two-pass nonstream refinement" = "开启二遍识别精修（提升准确率）";
 "Undo" = "撤销";
 "Unreachable" = "无法连接";
 "VAD Backend" = "VAD 检测引擎";
@@ -244,6 +256,8 @@
 "Vision Model" = "视觉模型";
 "Vision Reasoning LLM & Realtime API" = "视觉模型与实时接口";
 "Voice Activity Detection (VAD)" = "语音活动检测（VAD）";
+"Volcengine API Key" = "火山引擎 API Key";
+"Volcengine WebSocket URL" = "火山引擎 WebSocket 地址";
 "macOS Desktop" = "macOS 桌面";
 "macOS Privacy & Security" = "macOS 隐私与安全性";
 "⌃Space Voice · ⌥Space Show/Hide Bar · Esc×2 Pause" = "⌃Space 语音 · ⌥Space 显示／隐藏悬浮条 · Esc×2 暂停";

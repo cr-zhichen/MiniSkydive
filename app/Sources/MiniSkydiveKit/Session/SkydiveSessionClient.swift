@@ -167,6 +167,13 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
             asrHasToken: (asr["has_api_key"] as? Bool) ?? (obj["asr_has_token"] as? Bool) ?? false,
             asrLanguage: (asr["language"] as? String) ?? "",
             asrTimeoutS: dbl(asr, "timeout_s", 15.0),
+            asrVolcEndpoint: (asr["volc_endpoint"] as? String) ?? "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+            asrVolcResourceId: (asr["volc_resource_id"] as? String) ?? "volc.seedasr.sauc.duration",
+            asrHasVolcApiKey: boolVal(asr, "has_volc_api_key", false),
+            asrVolcEndWindowSizeMs: intVal(asr, "volc_end_window_size_ms", 700),
+            asrVolcForceToSpeechMs: intVal(asr, "volc_force_to_speech_ms", 1000),
+            asrVolcEnableNonstream: boolVal(asr, "volc_enable_nonstream", true),
+            asrVolcIdleDisconnectS: dbl(asr, "volc_idle_disconnect_s", 4.0),
             vadBackend: (vad["backend"] as? String) ?? "silero",
             vadSileroThreshold: dbl(vad, "silero_threshold", 0.50),
             vadSpeechDbfs: dbl(vad, "speech_dbfs", -50.0),
@@ -234,7 +241,9 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         fallbackLLMToken: String? = nil,
         clearFallbackLLMToken: Bool = false,
         asrToken: String? = nil,
-        clearASRToken: Bool = false
+        clearASRToken: Bool = false,
+        volcASRApiKey: String? = nil,
+        clearVolcASRApiKey: Bool = false
     ) async -> Result<BackendRuntimeConfig, Error> {
         let url = httpBaseURL(from: wsURL).appendingPathComponent("v1/config")
 
@@ -269,11 +278,22 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
             "model": config.asrModel.trimmingCharacters(in: .whitespacesAndNewlines),
             "language": config.asrLanguage.trimmingCharacters(in: .whitespacesAndNewlines),
             "timeout_s": config.asrTimeoutS,
+            "volc_endpoint": config.asrVolcEndpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+            "volc_resource_id": config.asrVolcResourceId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "volc_end_window_size_ms": config.asrVolcEndWindowSizeMs,
+            "volc_force_to_speech_ms": config.asrVolcForceToSpeechMs,
+            "volc_enable_nonstream": config.asrVolcEnableNonstream,
+            "volc_idle_disconnect_s": config.asrVolcIdleDisconnectS,
         ]
         if clearASRToken {
             asrPayload["api_key"] = ""
         } else if let atok = asrToken?.trimmingCharacters(in: .whitespacesAndNewlines), !atok.isEmpty {
             asrPayload["api_key"] = atok
+        }
+        if clearVolcASRApiKey {
+            asrPayload["volc_api_key"] = ""
+        } else if let vkey = volcASRApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !vkey.isEmpty {
+            asrPayload["volc_api_key"] = vkey
         }
 
         let vadPayload: [String: Any] = [

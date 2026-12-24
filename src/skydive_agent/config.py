@@ -151,7 +151,7 @@ class VADConfig:
 
 @dataclass
 class ASRConfig:
-    mode: str = "local"  # local (built-in SenseVoice-Small int8) | http (remote OpenAI-compatible) | ws | auto | mock
+    mode: str = "local"  # local (SenseVoice-Small int8) | volcengine (Doubao SAUC v3) | http | ws | auto | mock
     endpoint: str = "http://127.0.0.1:8001/v1/audio/transcriptions"
     model: str = "FunAudioLLM/SenseVoiceSmall"
     local_model_dir: str = ""
@@ -160,6 +160,16 @@ class ASRConfig:
     api_key_cleared: bool = False
     language: str = ""
     timeout_s: float = 15.0
+    # Volcengine / Doubao SAUC v3 bi-directional streaming ASR
+    volc_endpoint: str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
+    volc_resource_id: str = "volc.seedasr.sauc.duration"
+    volc_api_key_env: str = "SKYDIVE_VOLC_ASR_API_KEY"
+    volc_api_key_value: str = ""
+    volc_api_key_cleared: bool = False
+    volc_end_window_size_ms: int = 700
+    volc_force_to_speech_ms: int = 1000
+    volc_enable_nonstream: bool = True
+    volc_idle_disconnect_s: float = 4.0
 
     def api_key(self) -> str | None:
         if self.api_key_cleared:
@@ -169,6 +179,19 @@ class ASRConfig:
             if cleaned:
                 return cleaned
         for env_name in (self.api_key_env, "SKYDIVE_ASR_API_KEY", "SKYDIVE_ASR_TOKEN", "SKYDIVE_DS_ASR_API_KEY"):
+            if env_name and (val := os.environ.get(env_name)):
+                if cleaned := sanitize_api_token(val):
+                    return cleaned
+        return None
+
+    def volc_api_key(self) -> str | None:
+        if self.volc_api_key_cleared:
+            return None
+        if self.volc_api_key_value:
+            cleaned = sanitize_api_token(self.volc_api_key_value)
+            if cleaned:
+                return cleaned
+        for env_name in (self.volc_api_key_env, "SKYDIVE_VOLC_ASR_API_KEY", "VOLC_ASR_API_KEY"):
             if env_name and (val := os.environ.get(env_name)):
                 if cleaned := sanitize_api_token(val):
                     return cleaned
@@ -270,6 +293,12 @@ _PERSISTED_CONFIG_FIELDS: dict[str, tuple[str, ...]] = {
         "model",
         "language",
         "timeout_s",
+        "volc_endpoint",
+        "volc_resource_id",
+        "volc_end_window_size_ms",
+        "volc_force_to_speech_ms",
+        "volc_enable_nonstream",
+        "volc_idle_disconnect_s",
     ),
     "vad": (
         "backend",
@@ -435,6 +464,12 @@ def load_config(path: str | Path | None = None, *, user_config_path: str | Path 
         or os.environ.get("SKYDIVE_DS_ASR_API_KEY")
     ):
         cfg.asr.api_key_value = v
+    if v := os.environ.get("SKYDIVE_VOLC_ASR_ENDPOINT"):
+        cfg.asr.volc_endpoint = v.strip()
+    if v := (os.environ.get("SKYDIVE_VOLC_ASR_RESOURCE_ID") or os.environ.get("VOLC_ASR_RESOURCE_ID")):
+        cfg.asr.volc_resource_id = v.strip()
+    if v := (os.environ.get("SKYDIVE_VOLC_ASR_API_KEY") or os.environ.get("VOLC_ASR_API_KEY")):
+        cfg.asr.volc_api_key_value = v.strip()
     if v := os.environ.get("SKYDIVE_DS_DRY_RUN"):
         cfg.agent.dry_run = v.lower() in {"1", "true", "yes", "on"}
     if v := (os.environ.get("SKYDIVE_TARGET") or os.environ.get("SKYDIVE_DEVICE_TARGET")):

@@ -240,6 +240,13 @@ struct MiniSkydiveKitTests {
                 "has_api_key": true,
                 "language": "zh",
                 "timeout_s": 25.0,
+                "volc_endpoint": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+                "volc_resource_id": "volc.seedasr.sauc.duration",
+                "has_volc_api_key": true,
+                "volc_end_window_size_ms": 800,
+                "volc_force_to_speech_ms": 1200,
+                "volc_enable_nonstream": true,
+                "volc_idle_disconnect_s": 5.0,
             ],
             "vad": [
                 "backend": "energy",
@@ -303,6 +310,10 @@ struct MiniSkydiveKitTests {
         #expect(cfg.llmFallbackModel == "vlm-fast")
         #expect(cfg.llmHasFallbackToken == true)
         #expect(cfg.asrLanguage == "zh")
+        #expect(cfg.asrHasVolcApiKey == true)
+        #expect(cfg.asrVolcEndWindowSizeMs == 800)
+        #expect(cfg.asrVolcForceToSpeechMs == 1200)
+        #expect(cfg.asrVolcIdleDisconnectS == 5.0)
         #expect(cfg.vadBackend == "energy")
         #expect(cfg.vadStreamingPartial == false)
         #expect(cfg.captureMaxEdge == 1920)
