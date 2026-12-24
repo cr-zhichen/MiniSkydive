@@ -142,6 +142,7 @@
 "Mute / resume 7×24 live voice listening" = "暂停或恢复持续语音监听";
 "No audio detected from the active microphone — check Sound Input or click Retry." = "未检测到麦克风音频。请检查声音输入设置，或点击重试。";
 "No runs yet — speak or type below to get started." = "暂无任务。请在下方输入指令，或直接说话。";
+"Non-intrusive cursor mode (avoid stealing mouse)" = "不抢鼠标模式（优先无光标点击并自动归位）";
 "Normalized (0–1000)" = "归一化 (0–1000)";
 "OFFLINE" = "离线";
 "Off" = "关闭";
@@ -164,6 +165,7 @@
 "Post-Action Cooldown" = "操作后监控冷却";
 "Post-Action Settle Delay" = "动作后等待稳定";
 "Pre-warm KV cache after rollover" = "滚动后立即预热 KV 缓存";
+"Prefers Accessibility clicks without moving the pointer, restores your cursor after fallback clicks, and yields while you move the mouse." = "优先使用辅助功能无光标点击，回退点击后自动还原鼠标位置，并在你移动鼠标时主动让行。";
 "Preset" = "预设";
 "Press shortcut…" = "请按下快捷键…";
 "Proactive Screen Watch" = "主动画面监控";

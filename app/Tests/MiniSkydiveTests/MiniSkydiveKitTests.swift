@@ -341,4 +341,47 @@ struct MiniSkydiveKitTests {
         let decoded = try JSONDecoder().decode(ShortcutBinding.self, from: encoded)
         #expect(decoded == custom)
     }
+
+    @Test("QuartzActionExecutor restricts AXPress to reliable control roles and yields on physical mouse input")
+    func nonIntrusiveCursorHeuristics() {
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXButton") == true)
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXLink") == true)
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXMenuItem") == true)
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXCheckBox") == true)
+        // Text fields and containers must fall back to warp-click-restore so focus & coordinates work reliably.
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXTextField") == false)
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXTextArea") == false)
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXWebArea") == false)
+        #expect(QuartzActionExecutor.isReliableAXPressRole("AXGroup") == false)
+        #expect(QuartzActionExecutor.isReliableAXPressRole(nil) == false)
+
+        let now: CFAbsoluteTime = 100.0
+        #expect(QuartzActionExecutor.shouldYieldForPhysicalMouse(now: now, lastPhysicalMoveAt: 99.9, isButtonDown: false, buttonDownAt: 0) == true)
+        #expect(QuartzActionExecutor.shouldYieldForPhysicalMouse(now: now, lastPhysicalMoveAt: 99.5, isButtonDown: false, buttonDownAt: 0) == false)
+        #expect(QuartzActionExecutor.shouldYieldForPhysicalMouse(now: now, lastPhysicalMoveAt: 99.0, isButtonDown: true, buttonDownAt: 99.2) == true)
+        // Stale button-down (>3s) never deadlocks execution
+        #expect(QuartzActionExecutor.shouldYieldForPhysicalMouse(now: now, lastPhysicalMoveAt: 90.0, isButtonDown: true, buttonDownAt: 90.0) == false)
+    }
+
+    @Test("OverlayController maps Quartz global top-left points accurately across multi-monitor layouts")
+    func overlayMultiMonitorCoordinateMapping() {
+        // Primary display (0, 0, 1800, 1169)
+        let primary = CGRect(x: 0, y: 0, width: 1800, height: 1169)
+        let pTop = OverlayController.overlayLocalPoint(forQuartzGlobalPoint: CGPoint(x: 900, y: 0), displayBounds: primary)
+        #expect(pTop == CGPoint(x: 900, y: 1169))
+        let pBottom = OverlayController.overlayLocalPoint(forQuartzGlobalPoint: CGPoint(x: 900, y: 1169), displayBounds: primary)
+        #expect(pBottom == CGPoint(x: 900, y: 0))
+
+        // Secondary display directly ABOVE primary: Quartz origin y = -1440
+        let above = CGRect(x: 0, y: -1440, width: 2560, height: 1440)
+        let aTop = OverlayController.overlayLocalPoint(forQuartzGlobalPoint: CGPoint(x: 100, y: -1440), displayBounds: above)
+        #expect(aTop == CGPoint(x: 100, y: 1440))
+        let aBottom = OverlayController.overlayLocalPoint(forQuartzGlobalPoint: CGPoint(x: 100, y: 0), displayBounds: above)
+        #expect(aBottom == CGPoint(x: 100, y: 0))
+
+        // Secondary display to the RIGHT and vertically offset (Quartz origin x = 1800, y = -271)
+        let right = CGRect(x: 1800, y: -271, width: 2560, height: 1440)
+        let rMid = OverlayController.overlayLocalPoint(forQuartzGlobalPoint: CGPoint(x: 3080, y: 449), displayBounds: right)
+        #expect(rMid == CGPoint(x: 1280, y: 720))
+    }
 }

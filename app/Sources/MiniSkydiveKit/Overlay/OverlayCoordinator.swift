@@ -149,13 +149,33 @@ public final class OverlayController {
         }
     }
 
+    /// Return Quartz global display bounds (top-left origin) for an AppKit `NSScreen`.
+    public static func quartzDisplayBounds(for screen: NSScreen) -> CGRect {
+        if let num = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value {
+            return CGDisplayBounds(CGDirectDisplayID(num))
+        }
+        return screen.frame
+    }
+
+    /// Convert a Quartz global point (top-left origin) into overlay-view local coordinates (bottom-left origin).
+    public static func overlayLocalPoint(
+        forQuartzGlobalPoint globalTopLeft: CGPoint,
+        displayBounds: CGRect
+    ) -> CGPoint {
+        CGPoint(
+            x: globalTopLeft.x - displayBounds.minX,
+            y: displayBounds.height - (globalTopLeft.y - displayBounds.minY)
+        )
+    }
+
     /// Animate a crisp expanding cyan ring at a global Quartz display point (top-left origin) on GUI click.
     public func showClickRipple(atDisplayPoint globalTopLeft: CGPoint) {
         guard let root = rootView, let rootLayer = root.layer, let scr = screen else { return }
-        let localX = globalTopLeft.x - scr.frame.minX
-        // Convert top-left Quartz Y into AppKit view bottom-left Y
-        let localY = scr.frame.height - (globalTopLeft.y - scr.frame.minY)
-        guard localX >= -20, localY >= -20, localX <= scr.frame.width + 20, localY <= scr.frame.height + 20 else { return }
+        let displayBounds = Self.quartzDisplayBounds(for: scr)
+        let local = Self.overlayLocalPoint(forQuartzGlobalPoint: globalTopLeft, displayBounds: displayBounds)
+        let localX = local.x
+        let localY = local.y
+        guard localX >= -20, localY >= -20, localX <= displayBounds.width + 20, localY <= displayBounds.height + 20 else { return }
 
         let radius: CGFloat = 16
         let ring = CAShapeLayer()
@@ -189,11 +209,9 @@ public final class OverlayController {
     /// Smoothly glide a non-intrusive glowing AI virtual cursor arrow + badge across the click-through overlay.
     public func showVirtualCursor(atDisplayPoint globalTopLeft: CGPoint, verb: String = "move") {
         guard virtualCursorEnabled, let root = rootView, let rootLayer = root.layer, let scr = screen else { return }
-        let localX = globalTopLeft.x - scr.frame.minX
-        let localY = scr.frame.height - (globalTopLeft.y - scr.frame.minY)
-        guard localX >= -30, localY >= -30, localX <= scr.frame.width + 30, localY <= scr.frame.height + 30 else { return }
-
-        let targetPt = CGPoint(x: localX, y: localY)
+        let displayBounds = Self.quartzDisplayBounds(for: scr)
+        let targetPt = Self.overlayLocalPoint(forQuartzGlobalPoint: globalTopLeft, displayBounds: displayBounds)
+        guard targetPt.x >= -30, targetPt.y >= -30, targetPt.x <= displayBounds.width + 30, targetPt.y <= displayBounds.height + 30 else { return }
         let cursor: CALayer
         if let existing = virtualCursorLayer {
             cursor = existing

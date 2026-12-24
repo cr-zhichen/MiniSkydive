@@ -833,6 +833,10 @@ struct SettingsWindowView: View {
 
             Section("Behavior") {
                 Toggle("Allow desktop control (Drive mode)", isOn: $vm.driveMode)
+                Toggle("Non-intrusive cursor mode (avoid stealing mouse)", isOn: $vm.nonIntrusiveCursorMode)
+                Text("Prefers Accessibility clicks without moving the pointer, restores your cursor after fallback clicks, and yields while you move the mouse.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("Show virtual AI cursor overlay", isOn: $vm.virtualCursorEnabled)
                 Toggle("Route short replies & transcripts to bottom captions", isOn: $vm.routeRepliesToCaptions)
                 Toggle("Let model see MiniSkydive's own windows", isOn: $vm.letModelSeeOwnWindow)

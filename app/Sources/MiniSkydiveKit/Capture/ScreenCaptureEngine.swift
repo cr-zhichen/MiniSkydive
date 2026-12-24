@@ -259,6 +259,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             )
             cfg.width = outW
             cfg.height = outH
+            cfg.scalesToFit = true
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: 8)
             cfg.queueDepth = 3
@@ -455,6 +456,7 @@ private final class OneShotFilteredFrameCapture: NSObject, SCStreamOutput, SCStr
             let cfg = SCStreamConfiguration()
             cfg.width = configuration.width
             cfg.height = configuration.height
+            cfg.scalesToFit = configuration.scalesToFit
             cfg.pixelFormat = configuration.pixelFormat
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: 15)
             cfg.queueDepth = 1

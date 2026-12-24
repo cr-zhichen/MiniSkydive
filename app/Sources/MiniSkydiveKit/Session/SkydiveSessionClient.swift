@@ -63,6 +63,10 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         driveMode = enabled
     }
 
+    public func setNonIntrusiveCursorMode(_ enabled: Bool) {
+        executor.nonIntrusiveCursorMode = enabled
+    }
+
     public func setIncludeOwnWindows(_ include: Bool) {
         guard includeOwnWindows != include else { return }
         includeOwnWindows = include
@@ -77,11 +81,13 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
         self.includeOwnWindows = includeOwnWindows
         self.isStopped = false
         self.reconnectAttempt = 0
+        executor.startMonitoringPhysicalMouse()
         openSocket()
     }
 
     public func disconnect() {
         isStopped = true
+        executor.stopMonitoringPhysicalMouse()
         reconnectTask?.cancel()
         reconnectTask = nil
         receiveTask?.cancel()

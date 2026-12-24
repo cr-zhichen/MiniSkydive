@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
@@ -15,8 +16,55 @@ public enum WireGUIAction: Equatable, Sendable {
     case done(String)
 }
 
-/// Clean-room native macOS Quartz (CGEvent) executor with Retina display coordinate mapping.
+/// Clean-room native macOS Quartz (CGEvent) + Accessibility (AXUIElement) executor
+/// with Retina display coordinate mapping and optional hybrid non-intrusive cursor mode.
 public final class QuartzActionExecutor: @unchecked Sendable {
+    private static let axPressableRoles: Set<String> = [
+        kAXButtonRole as String,
+        kAXCheckBoxRole as String,
+        kAXRadioButtonRole as String,
+        kAXMenuItemRole as String,
+        kAXMenuBarItemRole as String,
+        kAXPopUpButtonRole as String,
+        kAXMenuButtonRole as String,
+        kAXDisclosureTriangleRole as String,
+        kAXIncrementorRole as String,
+        "AXLink",
+        "AXTab",
+        "AXToolbarButton",
+        "AXDockItem",
+        "AXSegmentedControl",
+    ]
+
+    private let stateLock = NSLock()
+    private var _nonIntrusiveCursorMode: Bool = true
+    private var lastPhysicalMouseAt: CFAbsoluteTime = 0
+    private var physicalButtonDownAt: CFAbsoluteTime = 0
+    private var isPhysicalButtonDown: Bool = false
+    private var mouseMonitors: [Any] = []
+
+    public var nonIntrusiveCursorMode: Bool {
+        get { stateLock.withLock { _nonIntrusiveCursorMode } }
+        set { stateLock.withLock { _nonIntrusiveCursorMode = newValue } }
+    }
+
+    public static func isReliableAXPressRole(_ role: String?) -> Bool {
+        guard let role else { return false }
+        return axPressableRoles.contains(role)
+    }
+
+    public static func shouldYieldForPhysicalMouse(
+        now: CFAbsoluteTime,
+        lastPhysicalMoveAt: CFAbsoluteTime,
+        isButtonDown: Bool,
+        buttonDownAt: CFAbsoluteTime,
+        settleSeconds: CFAbsoluteTime = 0.22
+    ) -> Bool {
+        if isButtonDown && (now - buttonDownAt) < 3.0 {
+            return true
+        }
+        return lastPhysicalMoveAt > 0 && (now - lastPhysicalMoveAt) < settleSeconds
+    }
     private static let keycodeMap: [String: CGKeyCode] = [
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
         "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17,
@@ -33,6 +81,138 @@ public final class QuartzActionExecutor: @unchecked Sendable {
     ]
 
     public init() {}
+
+    deinit {
+        stopMonitoringPhysicalMouse()
+    }
+
+    public func startMonitoringPhysicalMouse() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let alreadyInstalled = !self.mouseMonitors.isEmpty
+            self.stateLock.unlock()
+            guard !alreadyInstalled else { return }
+
+            let moveMask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+            let btnMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp]
+            var installed: [Any] = []
+            if let m1 = NSEvent.addGlobalMonitorForEvents(matching: moveMask, handler: { [weak self] ev in
+                self?.recordPhysicalMouseEvent(ev)
+            }) {
+                installed.append(m1)
+            }
+            if let m2 = NSEvent.addGlobalMonitorForEvents(matching: btnMask, handler: { [weak self] ev in
+                self?.recordPhysicalMouseEvent(ev)
+            }) {
+                installed.append(m2)
+            }
+            self.stateLock.withLock {
+                self.mouseMonitors = installed
+            }
+        }
+    }
+
+    public func stopMonitoringPhysicalMouse() {
+        let monitors: [Any] = stateLock.withLock {
+            let old = mouseMonitors
+            mouseMonitors.removeAll()
+            isPhysicalButtonDown = false
+            return old
+        }
+        guard !monitors.isEmpty else { return }
+        if Thread.isMainThread {
+            for mon in monitors { NSEvent.removeMonitor(mon) }
+        } else {
+            DispatchQueue.main.async {
+                for mon in monitors { NSEvent.removeMonitor(mon) }
+            }
+        }
+    }
+
+    private func recordPhysicalMouseEvent(_ event: NSEvent) {
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == MiniSkydiveConstants.syntheticEventTag {
+            return
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        stateLock.withLock {
+            lastPhysicalMouseAt = now
+            switch event.type {
+            case .leftMouseDown, .rightMouseDown:
+                isPhysicalButtonDown = true
+                physicalButtonDownAt = now
+            case .leftMouseUp, .rightMouseUp:
+                isPhysicalButtonDown = false
+            default:
+                break
+            }
+        }
+    }
+
+    private func waitForPhysicalMouseIdle(maxWaitMs: Int = 600, settleSeconds: CFAbsoluteTime = 0.22) {
+        let deadline = CFAbsoluteTimeGetCurrent() + Double(maxWaitMs) / 1000.0
+        while true {
+            let now = CFAbsoluteTimeGetCurrent()
+            if now >= deadline { return }
+            let yieldNow = stateLock.withLock {
+                Self.shouldYieldForPhysicalMouse(
+                    now: now,
+                    lastPhysicalMoveAt: lastPhysicalMouseAt,
+                    isButtonDown: isPhysicalButtonDown,
+                    buttonDownAt: physicalButtonDownAt,
+                    settleSeconds: settleSeconds
+                )
+            }
+            if !yieldNow { return }
+            usleep(30_000)
+        }
+    }
+
+    /// Layer 1: Try clicking a standard macOS UI control via Accessibility without moving the cursor.
+    private func tryAXPress(at point: CGPoint) -> Bool {
+        let systemWide = AXUIElementCreateSystemWide()
+        var hitRef: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hitRef) == .success,
+              var current = hitRef else {
+            return false
+        }
+        let selfPID = getpid()
+        for _ in 0..<4 {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(current, &pid) == .success, pid == selfPID {
+                return false
+            }
+            var roleVal: CFTypeRef?
+            let role = (AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &roleVal) == .success)
+                ? (roleVal as? String)
+                : nil
+
+            if Self.isReliableAXPressRole(role) {
+                var enabledVal: CFTypeRef?
+                if AXUIElementCopyAttributeValue(current, kAXEnabledAttribute as CFString, &enabledVal) == .success,
+                   let enabled = enabledVal as? Bool, !enabled {
+                    return false
+                }
+                var actionsRef: CFArray?
+                if AXUIElementCopyActionNames(current, &actionsRef) == .success,
+                   let actions = actionsRef as? [String],
+                   actions.contains(kAXPressAction as String) {
+                    if AXUIElementPerformAction(current, kAXPressAction as CFString) == .success {
+                        return true
+                    }
+                }
+            }
+
+            var parentVal: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentVal) == .success,
+                  let parent = parentVal,
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+                break
+            }
+            current = parent as! AXUIElement
+        }
+        return false
+    }
 
     /// Parse wire command line generated by `skydive_session.py`.
     public static func parse(line: String) -> WireGUIAction? {
@@ -146,16 +326,25 @@ public final class QuartzActionExecutor: @unchecked Sendable {
     }
 
     private func performQuartz(action: WireGUIAction, frameSize: CGSize, bounds: CGRect) -> String? {
+        let nonIntrusive = nonIntrusiveCursorMode
+
         switch action {
         case .move(let x, let y):
+            // In non-intrusive mode, virtual cursor overlay visualizes movement without hijacking the real pointer.
+            if nonIntrusive {
+                return nil
+            }
             let pt = Self.mapToDisplayPoint(x: x, y: y, frameSize: frameSize, displayBounds: bounds)
             postMouse(.mouseMoved, at: pt, button: .left)
             return nil
 
         case .click(let x, let y, let btn, let clicks):
             let pt = Self.mapToDisplayPoint(x: x, y: y, frameSize: frameSize, displayBounds: bounds)
-            postMouse(.mouseMoved, at: pt, button: .left)
-            usleep(12_000)
+            if nonIntrusive && btn == "left" && clicks == 1 {
+                if tryAXPress(at: pt) {
+                    return nil
+                }
+            }
             let (downType, upType, cgBtn): (CGEventType, CGEventType, CGMouseButton) = {
                 switch btn {
                 case "right": return (.rightMouseDown, .rightMouseUp, .right)
@@ -163,6 +352,29 @@ public final class QuartzActionExecutor: @unchecked Sendable {
                 default: return (.leftMouseDown, .leftMouseUp, .left)
                 }
             }()
+            if nonIntrusive {
+                waitForPhysicalMouseIdle()
+                let savedPos = CGEvent(source: nil)?.location
+                CGAssociateMouseAndMouseCursorPosition(0)
+                defer {
+                    if let savedPos {
+                        CGWarpMouseCursorPosition(savedPos)
+                    }
+                    CGAssociateMouseAndMouseCursorPosition(1)
+                }
+                CGWarpMouseCursorPosition(pt)
+                usleep(8_000)
+                for clickIndex in 1...max(1, clicks) {
+                    postMouse(downType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
+                    usleep(18_000)
+                    postMouse(upType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
+                    if clickIndex < clicks { usleep(40_000) }
+                }
+                usleep(6_000)
+                return nil
+            }
+            postMouse(.mouseMoved, at: pt, button: .left)
+            usleep(12_000)
             for clickIndex in 1...max(1, clicks) {
                 postMouse(downType, at: pt, button: cgBtn, clickState: Int64(clickIndex))
                 usleep(22_000)
@@ -174,6 +386,10 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         case .drag(let x1, let y1, let x2, let y2):
             let p1 = Self.mapToDisplayPoint(x: x1, y: y1, frameSize: frameSize, displayBounds: bounds)
             let p2 = Self.mapToDisplayPoint(x: x2, y: y2, frameSize: frameSize, displayBounds: bounds)
+            if nonIntrusive {
+                waitForPhysicalMouseIdle()
+            }
+            let savedPos = nonIntrusive ? CGEvent(source: nil)?.location : nil
             postMouse(.mouseMoved, at: p1, button: .left)
             usleep(15_000)
             postMouse(.leftMouseDown, at: p1, button: .left)
@@ -186,10 +402,33 @@ public final class QuartzActionExecutor: @unchecked Sendable {
                 usleep(8_000)
             }
             postMouse(.leftMouseUp, at: p2, button: .left)
+            if let savedPos {
+                usleep(8_000)
+                CGWarpMouseCursorPosition(savedPos)
+            }
             return nil
 
         case .scroll(let x, let y, let dx, let dy):
             let pt = Self.mapToDisplayPoint(x: x, y: y, frameSize: frameSize, displayBounds: bounds)
+            if nonIntrusive {
+                waitForPhysicalMouseIdle()
+                let savedPos = CGEvent(source: nil)?.location
+                CGAssociateMouseAndMouseCursorPosition(0)
+                defer {
+                    if let savedPos {
+                        CGWarpMouseCursorPosition(savedPos)
+                    }
+                    CGAssociateMouseAndMouseCursorPosition(1)
+                }
+                CGWarpMouseCursorPosition(pt)
+                usleep(6_000)
+                if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
+                    ev.setIntegerValueField(.eventSourceUserData, value: MiniSkydiveConstants.syntheticEventTag)
+                    ev.post(tap: .cghidEventTap)
+                }
+                usleep(6_000)
+                return nil
+            }
             postMouse(.mouseMoved, at: pt, button: .left)
             usleep(10_000)
             if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
