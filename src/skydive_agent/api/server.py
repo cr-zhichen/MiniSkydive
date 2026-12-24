@@ -14,12 +14,16 @@ import asyncio
 import base64
 import copy
 import json
+import math
 import os
 import re
+import shutil
 import signal
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
+import httpx
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -30,7 +34,8 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ..actions.android_executor import list_android_devices
 from ..actions.executor import check_platform_permissions, normalize_device_target
 from ..agent.runtime import SkyDiveRuntime
-from ..config import AppConfig, sanitize_ascii_field
+from ..audio.vad import make_vad
+from ..config import AppConfig, sanitize_ascii_field, save_user_config
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import resolve_realtime_provider
 from .console_ui import CONSOLE_HTML
@@ -162,7 +167,33 @@ def _is_loopback_request(req: Request) -> bool:
     return host in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost", "testclient")
 
 
-def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None = None) -> Starlette:
+def _clamp_int(val: Any, lo: int, hi: int) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        return max(lo, min(hi, int(val)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp_float(val: Any, lo: float, hi: float) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return max(lo, min(hi, parsed))
+
+
+def create_app(
+    cfg: AppConfig | None = None,
+    *,
+    runtime: SkyDiveRuntime | None = None,
+    user_config_path: Path | None = None,
+) -> Starlette:
     rt = runtime or SkyDiveRuntime(cfg)
     sessions = SessionManager(rt)
 
@@ -202,12 +233,67 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "model": rt.cfg.llm.model,
                     "has_api_key": bool(rt.cfg.llm.api_key()),
                     "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
+                    "timeout_s": float(rt.cfg.llm.timeout_s),
+                    "action_max_tokens": int(rt.cfg.llm.action_max_tokens),
+                    "reflect_max_tokens": int(rt.cfg.llm.reflect_max_tokens),
+                    "reflect_reasoning_effort": rt.cfg.llm.reflect_reasoning_effort,
+                    "fallback_base_url": rt.cfg.llm.fallback_base_url,
+                    "fallback_model": rt.cfg.llm.fallback_model,
+                    "has_fallback_api_key": bool(rt.cfg.llm.fallback_api_key()),
                 },
                 "asr": {
                     "mode": rt.cfg.asr.mode,
                     "endpoint": rt.cfg.asr.endpoint,
                     "model": rt.cfg.asr.model,
                     "has_api_key": bool(rt.cfg.asr.api_key()),
+                    "language": rt.cfg.asr.language,
+                    "timeout_s": float(rt.cfg.asr.timeout_s),
+                },
+                "vad": {
+                    "backend": rt.cfg.vad.backend,
+                    "silero_threshold": float(rt.cfg.vad.silero_threshold),
+                    "speech_dbfs": float(rt.cfg.vad.speech_dbfs),
+                    "start_ms": int(rt.cfg.vad.start_ms),
+                    "hangover_ms": int(rt.cfg.vad.hangover_ms),
+                    "streaming_partial": bool(rt.cfg.vad.streaming_partial),
+                    "partial_min_ms": int(rt.cfg.vad.partial_min_ms),
+                    "partial_interval_ms": int(rt.cfg.vad.partial_interval_ms),
+                },
+                "agent": {
+                    "virtual_cursor": bool(rt.cfg.agent.virtual_cursor),
+                    "watch_max_edge": int(rt.cfg.agent.watch_max_edge),
+                    "jpeg_quality": int(rt.cfg.agent.jpeg_quality),
+                    "coord_space": rt.cfg.agent.coord_space,
+                    "reflect_mode": rt.cfg.agent.reflect_mode,
+                    "max_steps_per_task": int(rt.cfg.agent.max_steps_per_task),
+                    "fast_burst_max_steps": int(rt.cfg.agent.fast_burst_max_steps),
+                    "post_action_settle_ms": int(rt.cfg.agent.post_action_settle_ms),
+                    "auto_capture_screen": bool(rt.cfg.agent.auto_capture_screen),
+                    "proactive_screen_watch": bool(rt.cfg.agent.proactive_screen_watch),
+                    "watch_min_interval_s": float(rt.cfg.agent.watch_min_interval_s),
+                    "watch_min_change_ratio": float(rt.cfg.agent.watch_min_change_ratio),
+                    "watch_post_action_cooldown_s": float(rt.cfg.agent.watch_post_action_cooldown_s),
+                    "active_stream_min_interval_s": float(rt.cfg.agent.active_stream_min_interval_s),
+                    "active_stream_min_change_ratio": float(rt.cfg.agent.active_stream_min_change_ratio),
+                    "think_frame_interval_ms": int(rt.cfg.agent.think_frame_interval_ms),
+                    "early_action_on_partial": bool(rt.cfg.agent.early_action_on_partial),
+                    "early_action_min_chars": int(rt.cfg.agent.early_action_min_chars),
+                    "early_action_max_per_utterance": int(rt.cfg.agent.early_action_max_per_utterance),
+                    "allow_slow_bash": bool(rt.cfg.agent.allow_slow_bash),
+                    "slow_bash_timeout_s": float(rt.cfg.agent.slow_bash_timeout_s),
+                    "slow_max_tool_rounds": int(rt.cfg.agent.slow_max_tool_rounds),
+                },
+                "context": {
+                    "max_tokens": int(rt.cfg.context.max_tokens),
+                    "reserve_output_tokens": int(rt.cfg.context.reserve_output_tokens),
+                    "evict_high_ratio": float(rt.cfg.context.evict_high_ratio),
+                    "rollover_idle_ratio": float(rt.cfg.context.rollover_idle_ratio),
+                    "evict_target_ratio": float(rt.cfg.context.evict_target_ratio),
+                    "compact_evicted_summary": bool(rt.cfg.context.compact_evicted_summary),
+                    "prefill_on_rollover": bool(rt.cfg.context.prefill_on_rollover),
+                    "persistent_desktop_memory": bool(rt.cfg.context.persistent_desktop_memory),
+                    "restore_recent_memory": bool(rt.cfg.context.restore_recent_memory),
+                    "runs_dir": rt.cfg.context.runs_dir,
                 },
                 "capture": {
                     "max_edge": int(rt.cfg.agent.watch_max_edge),
@@ -220,6 +306,9 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
         body = await req.json()
         llm_in = dict(body.get("llm")) if isinstance(body.get("llm"), dict) else {}
         asr_in = dict(body.get("asr")) if isinstance(body.get("asr"), dict) else {}
+        vad_in = dict(body.get("vad")) if isinstance(body.get("vad"), dict) else {}
+        agent_in = dict(body.get("agent")) if isinstance(body.get("agent"), dict) else {}
+        ctx_in = dict(body.get("context")) if isinstance(body.get("context"), dict) else {}
         # Support flat shorthand keys (`url`/`base_url`, `model`, `llm_api_key`/`token`/`api_key`, `asr_url`, `asr_model`, `asr_api_key`/`asr_token`)
         for src_k, dst_k in (
             ("url", "base_url"),
@@ -253,43 +342,76 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             asr_in["api_key"] = asr_in["token"]
 
         vcur_in = body.get("virtual_cursor")
-        if vcur_in is None and isinstance(body.get("agent"), dict):
-            vcur_in = body["agent"].get("virtual_cursor")
+        if vcur_in is None:
+            vcur_in = agent_in.get("virtual_cursor")
 
         cap_in = dict(body.get("capture")) if isinstance(body.get("capture"), dict) else {}
-        if "max_edge" not in cap_in and body.get("watch_max_edge") is not None:
-            cap_in["max_edge"] = body.get("watch_max_edge")
-        if "jpeg_quality" not in cap_in and body.get("jpeg_quality") is not None:
-            cap_in["jpeg_quality"] = body.get("jpeg_quality")
+        if "max_edge" not in cap_in:
+            if body.get("watch_max_edge") is not None:
+                cap_in["max_edge"] = body.get("watch_max_edge")
+            elif agent_in.get("watch_max_edge") is not None:
+                cap_in["max_edge"] = agent_in.get("watch_max_edge")
+        if "jpeg_quality" not in cap_in:
+            if body.get("jpeg_quality") is not None:
+                cap_in["jpeg_quality"] = body.get("jpeg_quality")
+            elif agent_in.get("jpeg_quality") is not None:
+                cap_in["jpeg_quality"] = agent_in.get("jpeg_quality")
 
+        prev_asr_lang = rt.cfg.asr.language
+        prev_asr_timeout = rt.cfg.asr.timeout_s
         all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
         for r in all_rts:
             if isinstance(vcur_in, bool):
                 r.cfg.agent.virtual_cursor = vcur_in
-            if cap_in.get("max_edge") is not None:
-                try:
-                    r.cfg.agent.watch_max_edge = max(640, min(3840, int(cap_in["max_edge"])))
-                except (TypeError, ValueError):
-                    pass
-            if cap_in.get("jpeg_quality") is not None:
-                try:
-                    r.cfg.agent.jpeg_quality = max(30, min(95, int(cap_in["jpeg_quality"])))
-                except (TypeError, ValueError):
-                    pass
+            if (v := _clamp_int(cap_in.get("max_edge"), 640, 3840)) is not None:
+                r.cfg.agent.watch_max_edge = v
+            if (v := _clamp_int(cap_in.get("jpeg_quality"), 30, 95)) is not None:
+                r.cfg.agent.jpeg_quality = v
+
+            # LLM section
             if isinstance(llm_in.get("dialect"), str) and llm_in["dialect"].strip():
                 r.cfg.llm.dialect = llm_in["dialect"].strip()
-            if isinstance(llm_in.get("base_url"), str) and _clean_ascii_field(llm_in["base_url"]):
-                r.cfg.llm.base_url = _clean_ascii_field(llm_in["base_url"]).rstrip("/")
-                if hasattr(r.llm, "_dedup_checked"):
-                    r.llm._dedup_checked = False  # type: ignore[attr-defined]
-                    r.llm._dedup_enabled = False  # type: ignore[attr-defined]
-                    r.llm._uploaded_img_keys.clear()  # type: ignore[attr-defined]
+            if isinstance(llm_in.get("base_url"), str):
+                cleaned_url = _clean_ascii_field(llm_in["base_url"]).rstrip("/")
+                is_realtime_dialect = r.cfg.llm.dialect.strip().lower() in ("openai_realtime", "gemini_live")
+                if cleaned_url or is_realtime_dialect:
+                    r.cfg.llm.base_url = cleaned_url
+                    if hasattr(r.llm, "_dedup_checked"):
+                        r.llm._dedup_checked = False  # type: ignore[attr-defined]
+                        r.llm._dedup_enabled = False  # type: ignore[attr-defined]
+                        r.llm._uploaded_img_keys.clear()  # type: ignore[attr-defined]
+                    if hasattr(r.llm, "_fallback_active"):
+                        r.llm._fallback_active = False  # type: ignore[attr-defined]
             if isinstance(llm_in.get("model"), str) and _clean_ascii_field(llm_in["model"]):
                 r.cfg.llm.model = _clean_ascii_field(llm_in["model"])
             if isinstance(llm_in.get("api_key"), str):
                 val = _clean_ascii_field(llm_in["api_key"])
                 r.cfg.llm.api_key_value = val
                 r.cfg.llm.api_key_cleared = val == ""
+            if (v := _clamp_float(llm_in.get("timeout_s"), 5.0, 300.0)) is not None:
+                r.cfg.llm.timeout_s = v
+                if hasattr(r.llm, "_client") and isinstance(r.llm._client, httpx.AsyncClient):  # type: ignore[attr-defined]
+                    r.llm._client.timeout = httpx.Timeout(v, connect=10.0)  # type: ignore[attr-defined]
+            if (v := _clamp_int(llm_in.get("action_max_tokens"), 128, 8192)) is not None:
+                r.cfg.llm.action_max_tokens = v
+            if (v := _clamp_int(llm_in.get("reflect_max_tokens"), 256, 32768)) is not None:
+                r.cfg.llm.reflect_max_tokens = v
+            if isinstance(llm_in.get("reflect_reasoning_effort"), str):
+                effort = llm_in["reflect_reasoning_effort"].strip().lower()
+                if effort in ("minimal", "low", "medium", "high"):
+                    r.cfg.llm.reflect_reasoning_effort = effort
+            if isinstance(llm_in.get("fallback_base_url"), str):
+                r.cfg.llm.fallback_base_url = _clean_ascii_field(llm_in["fallback_base_url"]).rstrip("/")
+                if hasattr(r.llm, "_fallback_active"):
+                    r.llm._fallback_active = False  # type: ignore[attr-defined]
+            if isinstance(llm_in.get("fallback_model"), str):
+                r.cfg.llm.fallback_model = _clean_ascii_field(llm_in["fallback_model"])
+            if isinstance(llm_in.get("fallback_api_key"), str):
+                val = _clean_ascii_field(llm_in["fallback_api_key"])
+                r.cfg.llm.fallback_api_key_value = val
+                r.cfg.llm.fallback_api_key_cleared = val == ""
+
+            # ASR section
             if isinstance(asr_in.get("mode"), str) and asr_in["mode"].strip():
                 r.cfg.asr.mode = asr_in["mode"].strip()
             if isinstance(asr_in.get("endpoint"), str) and asr_in["endpoint"].strip():
@@ -300,11 +422,146 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 val = asr_in["api_key"].strip()
                 r.cfg.asr.api_key_value = val
                 r.cfg.asr.api_key_cleared = val == ""
+            if isinstance(asr_in.get("language"), str):
+                r.cfg.asr.language = asr_in["language"].strip()
+            if (v := _clamp_float(asr_in.get("timeout_s"), 3.0, 120.0)) is not None:
+                r.cfg.asr.timeout_s = v
+
+            # VAD section
+            vad_backend_changed = False
+            if isinstance(vad_in.get("backend"), str):
+                vb = vad_in["backend"].strip().lower()
+                if vb in ("silero", "auto", "energy") and vb != r.cfg.vad.backend.strip().lower():
+                    r.cfg.vad.backend = vb
+                    vad_backend_changed = True
+            if (v := _clamp_float(vad_in.get("silero_threshold"), 0.1, 0.95)) is not None:
+                r.cfg.vad.silero_threshold = v
+            if (v := _clamp_float(vad_in.get("speech_dbfs"), -80.0, -5.0)) is not None:
+                r.cfg.vad.speech_dbfs = v
+            if (v := _clamp_int(vad_in.get("start_ms"), 30, 1000)) is not None:
+                r.cfg.vad.start_ms = v
+            if (v := _clamp_int(vad_in.get("hangover_ms"), 100, 3000)) is not None:
+                r.cfg.vad.hangover_ms = v
+            if isinstance(vad_in.get("streaming_partial"), bool):
+                r.cfg.vad.streaming_partial = vad_in["streaming_partial"]
+            if (v := _clamp_int(vad_in.get("partial_min_ms"), 100, 2000)) is not None:
+                r.cfg.vad.partial_min_ms = v
+            if (v := _clamp_int(vad_in.get("partial_interval_ms"), 100, 2000)) is not None:
+                r.cfg.vad.partial_interval_ms = v
+            if vad_backend_changed:
+                r.vad = make_vad(r.cfg.vad)
+
+            # Agent section
+            if isinstance(agent_in.get("coord_space"), str):
+                cs = agent_in["coord_space"].strip().lower()
+                if cs in ("pixel", "normalized"):
+                    r.cfg.agent.coord_space = cs
+                    if hasattr(r.executor, "coord_space"):
+                        r.executor.coord_space = cs  # type: ignore[attr-defined]
+                    if hasattr(r.executor, "_local_macos") and hasattr(r.executor._local_macos, "coord_space"):  # type: ignore[attr-defined]
+                        r.executor._local_macos.coord_space = cs  # type: ignore[attr-defined]
+            if isinstance(agent_in.get("reflect_mode"), str):
+                rm = agent_in["reflect_mode"].strip().lower()
+                if rm in ("always", "smart"):
+                    r.cfg.agent.reflect_mode = rm
+            if (v := _clamp_int(agent_in.get("max_steps_per_task"), 1, 100)) is not None:
+                r.cfg.agent.max_steps_per_task = v
+            if (v := _clamp_int(agent_in.get("fast_burst_max_steps"), 1, 50)) is not None:
+                r.cfg.agent.fast_burst_max_steps = v
+            if (v := _clamp_int(agent_in.get("post_action_settle_ms"), 0, 3000)) is not None:
+                r.cfg.agent.post_action_settle_ms = v
+            if isinstance(agent_in.get("auto_capture_screen"), bool):
+                r.cfg.agent.auto_capture_screen = agent_in["auto_capture_screen"]
+            if isinstance(agent_in.get("proactive_screen_watch"), bool):
+                r.cfg.agent.proactive_screen_watch = agent_in["proactive_screen_watch"]
+            if (v := _clamp_float(agent_in.get("watch_min_interval_s"), 0.1, 10.0)) is not None:
+                r.cfg.agent.watch_min_interval_s = v
+            if (v := _clamp_float(agent_in.get("watch_min_change_ratio"), 0.005, 0.5)) is not None:
+                r.cfg.agent.watch_min_change_ratio = v
+            if (v := _clamp_float(agent_in.get("watch_post_action_cooldown_s"), 0.1, 10.0)) is not None:
+                r.cfg.agent.watch_post_action_cooldown_s = v
+            if (v := _clamp_float(agent_in.get("active_stream_min_interval_s"), 0.05, 2.0)) is not None:
+                r.cfg.agent.active_stream_min_interval_s = v
+            if (v := _clamp_float(agent_in.get("active_stream_min_change_ratio"), 0.005, 0.5)) is not None:
+                r.cfg.agent.active_stream_min_change_ratio = v
+            if (v := _clamp_int(agent_in.get("think_frame_interval_ms"), 50, 2000)) is not None:
+                r.cfg.agent.think_frame_interval_ms = v
+            if isinstance(agent_in.get("early_action_on_partial"), bool):
+                r.cfg.agent.early_action_on_partial = agent_in["early_action_on_partial"]
+            if (v := _clamp_int(agent_in.get("early_action_min_chars"), 1, 20)) is not None:
+                r.cfg.agent.early_action_min_chars = v
+            if (v := _clamp_int(agent_in.get("early_action_max_per_utterance"), 1, 20)) is not None:
+                r.cfg.agent.early_action_max_per_utterance = v
+            if isinstance(agent_in.get("allow_slow_bash"), bool):
+                r.cfg.agent.allow_slow_bash = agent_in["allow_slow_bash"]
+            if (v := _clamp_float(agent_in.get("slow_bash_timeout_s"), 5.0, 300.0)) is not None:
+                r.cfg.agent.slow_bash_timeout_s = v
+            if (v := _clamp_int(agent_in.get("slow_max_tool_rounds"), 1, 50)) is not None:
+                r.cfg.agent.slow_max_tool_rounds = v
+
+            # Context section
+            if (v := _clamp_int(ctx_in.get("max_tokens"), 4096, 1048576)) is not None:
+                r.cfg.context.max_tokens = v
+                r.memory._effective_max_tokens = v
+            if (v := _clamp_int(ctx_in.get("reserve_output_tokens"), 512, 65536)) is not None:
+                r.cfg.context.reserve_output_tokens = v
+            if (v := _clamp_float(ctx_in.get("evict_high_ratio"), 0.5, 0.98)) is not None:
+                r.cfg.context.evict_high_ratio = v
+            if (v := _clamp_float(ctx_in.get("rollover_idle_ratio"), 0.4, 0.95)) is not None:
+                r.cfg.context.rollover_idle_ratio = v
+            if (v := _clamp_float(ctx_in.get("evict_target_ratio"), 0.2, 0.85)) is not None:
+                r.cfg.context.evict_target_ratio = v
+            if isinstance(ctx_in.get("compact_evicted_summary"), bool):
+                r.cfg.context.compact_evicted_summary = ctx_in["compact_evicted_summary"]
+            if isinstance(ctx_in.get("prefill_on_rollover"), bool):
+                r.cfg.context.prefill_on_rollover = ctx_in["prefill_on_rollover"]
+            if isinstance(ctx_in.get("persistent_desktop_memory"), bool):
+                r.cfg.context.persistent_desktop_memory = ctx_in["persistent_desktop_memory"]
+            if isinstance(ctx_in.get("restore_recent_memory"), bool):
+                r.cfg.context.restore_recent_memory = ctx_in["restore_recent_memory"]
+            if isinstance(ctx_in.get("runs_dir"), str) and ctx_in["runs_dir"].strip():
+                new_runs_dir = str(Path(ctx_in["runs_dir"].strip()).expanduser())
+                if new_runs_dir != r.cfg.context.runs_dir:
+                    r.cfg.context.runs_dir = new_runs_dir
+                    r.history = HistoryStore(
+                        new_runs_dir,
+                        session_id=r.history.session_id,
+                        include_legacy_sessions=r.cfg.context.persistent_desktop_memory,
+                    )
+
+        if hasattr(rt.asr, "on_config_updated"):
+            rt.asr.on_config_updated(
+                language_changed=(rt.cfg.asr.language != prev_asr_lang),
+                timeout_changed=(rt.cfg.asr.timeout_s != prev_asr_timeout),
+            )
+        if user_config_path is not None:
+            save_user_config(rt.cfg, user_config_path)
         for sess in list(sessions._app_sessions.values()):
             await sess.notify_config_updated()
         if rt.cfg.asr.mode.strip().lower() == "local" and hasattr(rt.asr, "prewarm"):
             asyncio.create_task(_safe_prewarm(rt.asr))
         return await get_config(req)
+
+    async def clear_history(req: Request) -> JSONResponse:
+        if not _is_loopback_request(req):
+            return JSONResponse({"ok": False, "error": "loopback_only"}, status_code=403)
+        runs_dir = Path(rt.cfg.context.runs_dir).expanduser().resolve()
+        home_dir = Path.home().resolve()
+        removed = 0
+        if runs_dir.is_dir() and runs_dir != Path("/") and runs_dir != home_dir:
+            for entry in list(runs_dir.iterdir()):
+                if entry.is_dir() and (
+                    (entry / "history.txt").is_file()
+                    or (entry / "events.jsonl").is_file()
+                    or (entry / "frames").is_dir()
+                ):
+                    shutil.rmtree(entry, ignore_errors=True)
+                    removed += 1
+        for r in [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]:
+            r.memory.clear()
+            r.history.frames_dir.mkdir(parents=True, exist_ok=True)
+            r.history._entry_cache.clear()
+        return JSONResponse({"ok": True, "removed_entries": removed, "runs_dir": str(runs_dir)})
 
     async def list_sessions(_req: Request) -> JSONResponse:
         return JSONResponse({"sessions": sessions.list_sessions(), "count": sessions.active_count()})
@@ -607,6 +864,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             Route("/v1/context", context_stats, methods=["GET"]),
             Route("/v1/context/clear", context_clear, methods=["POST"]),
             Route("/v1/history", history_tail, methods=["GET"]),
+            Route("/v1/history/clear", clear_history, methods=["POST"]),
             Route("/v1/input/frame", input_frame, methods=["POST"]),
             Route("/v1/input/text", input_text, methods=["POST"]),
             Route("/v1/input/audio", input_audio, methods=["POST"]),

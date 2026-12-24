@@ -183,6 +183,10 @@ class LocalSenseVoiceASR:
         text = await asyncio.to_thread(self._transcribe_sync, pcm, rate)
         return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
 
+    def invalidate_recognizer(self) -> None:
+        with self._lock:
+            self._recognizer = None
+
     async def aclose(self) -> None:
         return None
 
@@ -355,6 +359,12 @@ class DynamicASR:
 
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
         return await self._active_backend().transcribe(pcm, rate)
+
+    def on_config_updated(self, *, language_changed: bool = False, timeout_changed: bool = False) -> None:
+        if language_changed and self._local is not None:
+            self._local.invalidate_recognizer()
+        if timeout_changed and self._http is not None:
+            self._http._client.timeout = httpx.Timeout(self.cfg.timeout_s, connect=5.0)
 
     async def aclose(self) -> None:
         if self._http is not None:

@@ -204,6 +204,156 @@ def test_config_capture_quality_sync_and_clamping(tmp_path):
         assert c2["capture"] == {"max_edge": 3840, "jpeg_quality": 30}
 
 
+def test_full_config_update_persistence_and_history_clear(tmp_path, monkeypatch):
+    """Full /v1/config updates clamp boundaries, persist non-secret overrides, and clear history safely."""
+    from skydive_agent.config import load_config
+
+    for env_key in (
+        "SKYDIVE_API_BASE_URL",
+        "SKYDIVE_MODEL",
+        "SKYDIVE_FALLBACK_API_BASE_URL",
+        "SKYDIVE_FALLBACK_MODEL",
+        "SKYDIVE_FALLBACK_API_TOKEN",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    (runs_dir / "old_session").mkdir()
+    (runs_dir / "old_session" / "history.txt").write_text("old", encoding="utf-8")
+    user_cfg_path = tmp_path / "user_config.json"
+
+    cfg = AppConfig(vad=VADConfig(backend="energy"))
+    cfg.context.runs_dir = str(runs_dir)
+    rt = SkyDiveRuntime(cfg, llm=StubLLM(), asr=MockASR("hi"), history=HistoryStore(runs_dir, session_id="full"))
+    app = create_app(runtime=rt, user_config_path=user_cfg_path)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/config",
+            json={
+                "llm": {
+                    "base_url": "https://primary.example/v1",
+                    "model": "vlm-pro",
+                    "api_key": "sk-secret-primary",
+                    "timeout_s": 999,
+                    "action_max_tokens": 1024,
+                    "reflect_max_tokens": 8192,
+                    "reflect_reasoning_effort": "high",
+                    "fallback_base_url": "https://fallback.example/v1",
+                    "fallback_model": "vlm-mini",
+                    "fallback_api_key": "sk-secret-fallback",
+                },
+                "asr": {
+                    "mode": "http",
+                    "language": "zh",
+                    "timeout_s": 1.0,
+                    "api_key": "sk-secret-asr",
+                },
+                "vad": {
+                    "backend": "energy",
+                    "silero_threshold": 5.0,
+                    "speech_dbfs": -42.0,
+                    "start_ms": 120,
+                    "hangover_ms": 500,
+                    "streaming_partial": False,
+                    "partial_min_ms": 400,
+                    "partial_interval_ms": 300,
+                },
+                "agent": {
+                    "coord_space": "normalized",
+                    "reflect_mode": "smart",
+                    "max_steps_per_task": 0,
+                    "fast_burst_max_steps": 8,
+                    "post_action_settle_ms": 220,
+                    "auto_capture_screen": False,
+                    "proactive_screen_watch": True,
+                    "watch_min_interval_s": 1.2,
+                    "watch_min_change_ratio": 0.05,
+                    "watch_post_action_cooldown_s": 1.5,
+                    "active_stream_min_interval_s": 0.2,
+                    "think_frame_interval_ms": 300,
+                    "early_action_on_partial": False,
+                    "early_action_min_chars": 5,
+                    "early_action_max_per_utterance": 2,
+                    "allow_slow_bash": False,
+                    "slow_bash_timeout_s": 45.0,
+                    "slow_max_tool_rounds": 6,
+                },
+                "context": {
+                    "max_tokens": 65536,
+                    "reserve_output_tokens": 2048,
+                    "evict_high_ratio": 0.88,
+                    "rollover_idle_ratio": 0.80,
+                    "evict_target_ratio": 0.45,
+                    "compact_evicted_summary": False,
+                    "prefill_on_rollover": False,
+                    "persistent_desktop_memory": False,
+                    "restore_recent_memory": False,
+                },
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["llm"]["timeout_s"] == 300.0
+        assert body["llm"]["reflect_reasoning_effort"] == "high"
+        assert body["llm"]["has_fallback_api_key"] is True
+        assert body["asr"]["language"] == "zh"
+        assert body["asr"]["timeout_s"] == 3.0
+        assert body["vad"]["silero_threshold"] == 0.95
+        assert body["vad"]["streaming_partial"] is False
+        assert body["agent"]["max_steps_per_task"] == 1
+        assert body["agent"]["coord_space"] == "normalized"
+        assert body["agent"]["allow_slow_bash"] is False
+        assert body["context"]["max_tokens"] == 65536
+        assert rt.memory.effective_max_tokens == 65536
+
+        # Persisted JSON must never contain secret keys, and must round-trip via load_config
+        persisted_text = user_cfg_path.read_text(encoding="utf-8")
+        assert "sk-secret-primary" not in persisted_text
+        assert "sk-secret-fallback" not in persisted_text
+        assert "sk-secret-asr" not in persisted_text
+
+        reloaded = load_config(None, user_config_path=user_cfg_path)
+        assert reloaded.llm.model == "vlm-pro"
+        assert reloaded.llm.fallback_model == "vlm-mini"
+        assert reloaded.llm.reflect_reasoning_effort == "high"
+        assert reloaded.asr.language == "zh"
+        assert reloaded.vad.hangover_ms == 500
+        assert reloaded.agent.allow_slow_bash is False
+        assert reloaded.context.max_tokens == 65536
+
+        # Clearing fallback API key works independently
+        cleared_fb = client.post("/v1/config", json={"llm": {"fallback_api_key": ""}}).json()
+        assert cleared_fb["llm"]["has_fallback_api_key"] is False
+        assert cleared_fb["llm"]["has_api_key"] is True
+
+        # Non-finite floats must be ignored rather than corrupting config
+        nan_resp = client.post("/v1/config", json={"llm": {"timeout_s": "nan"}, "vad": {"silero_threshold": "inf"}})
+        assert nan_resp.status_code == 200
+        assert nan_resp.json()["llm"]["timeout_s"] == 300.0
+        assert nan_resp.json()["vad"]["silero_threshold"] == 0.95
+
+        # Switching to a realtime preset clears base_url when empty string is sent
+        rt_preset = client.post("/v1/config", json={"llm": {"dialect": "openai_realtime", "base_url": ""}}).json()
+        assert rt_preset["llm"]["dialect"] == "openai_realtime"
+        assert rt_preset["llm"]["base_url"] == ""
+
+        # History clear only deletes session folders, leaves unrelated files untouched, and keeps live HistoryStore writable
+        unrelated = runs_dir / "keep_me"
+        unrelated.mkdir()
+        (unrelated / "notes.txt").write_text("do not delete", encoding="utf-8")
+        clr = client.post("/v1/history/clear")
+        assert clr.status_code == 200
+        assert clr.json()["ok"] is True
+        assert clr.json()["removed_entries"] >= 1
+        assert (unrelated / "notes.txt").is_file()
+        assert rt.history.frames_dir.is_dir()
+        # Writing a frame after clear must not raise FileNotFoundError
+        from skydive_agent.types import ScreenFrame
+        rt.history.save_frame(ScreenFrame(seq=1, width=10, height=10, jpeg_bytes=b"\xff\xd8"), label="after_clear")
+
+
 # === test_session_isolation.py ===
 """Tests verifying strict per-session isolation across API, LLM client, and image-dedup proxy."""
 import base64

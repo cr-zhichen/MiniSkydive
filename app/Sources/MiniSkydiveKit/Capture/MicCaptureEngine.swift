@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -12,6 +13,7 @@ public final class MicCaptureEngine {
     public private(set) var isRunning: Bool = false
     public var isMuted: Bool = false
     public var echoCancellation: Bool = true
+    public var preferredInputDeviceUID: String = ""
     public private(set) var voiceProcessingActive: Bool = false
     public private(set) var isDeliveringZeroSilence: Bool = false
 
@@ -59,8 +61,10 @@ public final class MicCaptureEngine {
         guard status == noErr, deviceID != kAudioObjectUnknown else {
             return false
         }
+        return inputChannelCount(for: deviceID) > 0
+    }
 
-        // Also confirm the default input device exposes at least one input channel.
+    private static func inputChannelCount(for deviceID: AudioDeviceID) -> Int {
         var streamAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
             mScope: kAudioDevicePropertyScopeInput,
@@ -69,7 +73,7 @@ public final class MicCaptureEngine {
         var streamSize: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(deviceID, &streamAddr, 0, nil, &streamSize) == noErr,
               streamSize > 0 else {
-            return false
+            return 0
         }
         let rawBuf = UnsafeMutableRawPointer.allocate(
             byteCount: Int(streamSize),
@@ -77,11 +81,81 @@ public final class MicCaptureEngine {
         )
         defer { rawBuf.deallocate() }
         guard AudioObjectGetPropertyData(deviceID, &streamAddr, 0, nil, &streamSize, rawBuf) == noErr else {
-            return false
+            return 0
         }
         let bufferList = UnsafeMutableAudioBufferListPointer(rawBuf.assumingMemoryBound(to: AudioBufferList.self))
-        let totalInputChannels = bufferList.reduce(0) { $0 + Int($1.mNumberChannels) }
-        return totalInputChannels > 0
+        return bufferList.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    private static func copyStringProperty(_ selector: AudioObjectPropertySelector, deviceID: AudioDeviceID) -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var cfRef: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        let status = withUnsafeMutablePointer(to: &cfRef) { ptr in
+            AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, ptr)
+        }
+        guard status == noErr, let cfRef else { return nil }
+        return cfRef.takeRetainedValue() as String
+    }
+
+    /// Enumerate all CoreAudio input devices that expose at least one input channel.
+    public static func listInputDevices() -> [AudioInputDevice] {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &dataSize) == noErr,
+              dataSize > 0 else {
+            return []
+        }
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var deviceIDs = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &dataSize, &deviceIDs) == noErr else {
+            return []
+        }
+        var results: [AudioInputDevice] = []
+        for devID in deviceIDs {
+            guard inputChannelCount(for: devID) > 0,
+                  let uid = copyStringProperty(kAudioDevicePropertyDeviceUID, deviceID: devID),
+                  !uid.isEmpty else {
+                continue
+            }
+            let name = copyStringProperty(kAudioObjectPropertyName, deviceID: devID) ?? uid
+            results.append(AudioInputDevice(id: uid, name: name, deviceID: devID))
+        }
+        return results
+    }
+
+    public func setInputDevice(uid: String) {
+        lock.lock()
+        let changed = (preferredInputDeviceUID != uid)
+        preferredInputDeviceUID = uid
+        aecDisabledByFallback = false
+        let wasRunning = isRunning
+        lock.unlock()
+        if changed && wasRunning {
+            stop()
+            start()
+        }
+    }
+
+    public func setEchoCancellation(_ enabled: Bool) {
+        lock.lock()
+        let changed = (echoCancellation != enabled)
+        echoCancellation = enabled
+        aecDisabledByFallback = false
+        let wasRunning = isRunning
+        lock.unlock()
+        if changed && wasRunning {
+            stop()
+            start()
+        }
     }
 
     public init(defaultInputDeviceAvailable: @escaping () -> Bool = MicCaptureEngine.systemHasDefaultAudioInputDevice) {
@@ -159,6 +233,26 @@ public final class MicCaptureEngine {
         }
     }
 
+    private func applyPreferredInputDevice(to inputNode: AVAudioInputNode) {
+        guard !preferredInputDeviceUID.isEmpty,
+              let matched = Self.listInputDevices().first(where: { $0.id == preferredInputDeviceUID }),
+              let audioUnit = inputNode.audioUnit else {
+            return
+        }
+        var devID = AudioDeviceID(matched.deviceID)
+        let err = AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &devID,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        if err != noErr {
+            NSLog("MiniSkydive: Failed to bind input device %@ (OSStatus %d); using system default", matched.name, err)
+        }
+    }
+
     private func startEngineLocked(useAEC: Bool) -> Bool {
         if let obs = configChangeObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -198,6 +292,9 @@ public final class MicCaptureEngine {
         self.consecutiveZeroBuffers = 0
         self.isDeliveringZeroSilence = false
 
+        // Bind a specific CoreAudio input device if requested by user preferences.
+        applyPreferredInputDevice(to: inputNode)
+
         // Guard against missing/disconnected input device before invoking VoiceProcessingIO or installTap,
         // both of which can raise an uncatchable ObjC NSException when hardware format is 0 Hz / 0 ch (Issue #27).
         let rawInputFmt = inputNode.inputFormat(forBus: 0)
@@ -221,8 +318,8 @@ public final class MicCaptureEngine {
                     )
                 }
 #endif
-                // Swift < 5.9 / macOS 13 lacks the macOS 14-only ducking configuration API;
-                // AEC voice processing itself stays enabled.
+                // Re-bind preferred input device because enabling VoiceProcessingIO replaces the underlying AudioUnit.
+                applyPreferredInputDevice(to: inputNode)
                 voiceProcessingActive = true
             } catch {
                 voiceProcessingActive = false

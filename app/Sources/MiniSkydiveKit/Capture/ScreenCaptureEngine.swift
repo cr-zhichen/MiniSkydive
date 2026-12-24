@@ -182,9 +182,16 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         let clampedEdge = max(640, min(3840, maxEdge))
         let clampedQ = CGFloat(max(30, min(95, jpegQuality))) / 100.0
         sequenceLock.lock()
+        let edgeChanged = (self.maxEdge != clampedEdge)
         self.maxEdge = clampedEdge
         self.jpegQuality = clampedQ
         sequenceLock.unlock()
+        if edgeChanged && isCapturing {
+            let own = includeOwnWindows
+            Task { [weak self] in
+                await self?.start(includeOwnWindows: own)
+            }
+        }
     }
 
     public func currentDisplays() -> [DisplayDescriptor] {

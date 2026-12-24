@@ -8,7 +8,7 @@ import json
 import os
 import sys
 
-from .config import load_config
+from .config import default_user_config_path, load_config
 
 
 def _make_synthetic_screen(label: str = "Desktop Ready") -> bytes:
@@ -90,7 +90,8 @@ def main(argv: list[str] | None = None) -> None:
         from .api.server import create_app
 
         cfg_arg = args.config if (args.config != "config.toml" or Path(args.config).is_file()) else None
-        cfg = load_config(cfg_arg)
+        user_cfg_path = default_user_config_path()
+        cfg = load_config(cfg_arg, user_config_path=user_cfg_path)
         if args.host:
             cfg.server.host = args.host
         if args.port:
@@ -124,7 +125,7 @@ def main(argv: list[str] | None = None) -> None:
                     flush=True,
                 )
                 cfg.vad.backend = "energy"
-        app = create_app(cfg)
+        app = create_app(cfg, user_config_path=user_cfg_path)
         from .api.security import is_loopback_host
 
         if not is_loopback_host(cfg.server.host):

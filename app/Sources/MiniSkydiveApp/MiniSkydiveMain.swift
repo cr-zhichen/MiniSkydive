@@ -32,6 +32,9 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
     private let vm = MiniSkydiveViewModel()
     private var statusItem: NSStatusItem?
     private var statusMenu: NSMenu?
+    private var toggleBarMenuItem: NSMenuItem?
+    private var toggleLiveMenuItem: NSMenuItem?
+    private var toggleDrawMenuItem: NSMenuItem?
     private var floatingPanel: FloatingBarPanel?
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
@@ -166,17 +169,28 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
-        let toggleBar = NSMenuItem(title: String(localized: "Show / Hide Floating Bar (⌥Space)"), action: #selector(menuToggleBar), keyEquivalent: "")
+        let toggleBar = NSMenuItem(title: "", action: #selector(menuToggleBar), keyEquivalent: "")
         toggleBar.target = self
         menu.addItem(toggleBar)
+        self.toggleBarMenuItem = toggleBar
 
-        let toggleLive = NSMenuItem(title: String(localized: "Toggle Live Voice (⌃Space)"), action: #selector(menuToggleLive), keyEquivalent: "")
+        let toggleLive = NSMenuItem(title: "", action: #selector(menuToggleLive), keyEquivalent: "")
         toggleLive.target = self
         menu.addItem(toggleLive)
+        self.toggleLiveMenuItem = toggleLive
 
-        let toggleDraw = NSMenuItem(title: String(localized: "Draw on Screen (⌥D)"), action: #selector(menuToggleDraw), keyEquivalent: "")
+        let toggleDraw = NSMenuItem(title: "", action: #selector(menuToggleDraw), keyEquivalent: "")
         toggleDraw.target = self
         menu.addItem(toggleDraw)
+        self.toggleDrawMenuItem = toggleDraw
+
+        refreshShortcutMenuTitles()
+        Publishers.CombineLatest3(vm.$toggleVoiceShortcut, vm.$toggleBarShortcut, vm.$toggleDrawShortcut)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _, _ in
+                self?.refreshShortcutMenuTitles()
+            }
+            .store(in: &cancellables)
 
         menu.addItem(.separator())
 
@@ -196,6 +210,12 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
 
         self.statusMenu = menu
         self.statusItem = item
+    }
+
+    private func refreshShortcutMenuTitles() {
+        toggleBarMenuItem?.title = String(localized: "Show / Hide Floating Bar (\(vm.toggleBarShortcut.displayString))")
+        toggleLiveMenuItem?.title = String(localized: "Toggle Live Voice (\(vm.toggleVoiceShortcut.displayString))")
+        toggleDrawMenuItem?.title = String(localized: "Draw on Screen (\(vm.toggleDrawShortcut.displayString))")
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
@@ -239,6 +259,7 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
                 self?.resizeFloatingPanel(toHeight: newHeight)
             }
         )
+        .environment(\.locale, vm.resolvedLocale)
         let hostView = NSHostingView(rootView: contentView)
         hostView.frame = NSRect(origin: .zero, size: rect.size)
         hostView.autoresizingMask = [.width, .height]
@@ -286,15 +307,19 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 680, height: 500),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 580),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
+        win.minSize = NSSize(width: 680, height: 500)
         win.title = String(localized: "MiniSkydive Settings")
         win.isReleasedWhenClosed = false
         win.center()
-        win.contentView = NSHostingView(rootView: SettingsWindowView(vm: vm))
+        win.contentView = NSHostingView(
+            rootView: SettingsWindowView(vm: vm)
+                .environment(\.locale, vm.resolvedLocale)
+        )
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.settingsWindow = win
@@ -315,7 +340,10 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         win.title = String(localized: "MiniSkydive Task History")
         win.isReleasedWhenClosed = false
         win.center()
-        win.contentView = NSHostingView(rootView: HistoryWindowView(vm: vm))
+        win.contentView = NSHostingView(
+            rootView: HistoryWindowView(vm: vm)
+                .environment(\.locale, vm.resolvedLocale)
+        )
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.historyWindow = win
