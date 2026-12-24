@@ -251,6 +251,13 @@ def create_app(
                     "has_api_key": bool(rt.cfg.asr.api_key()),
                     "language": rt.cfg.asr.language,
                     "timeout_s": float(rt.cfg.asr.timeout_s),
+                    "volc_endpoint": rt.cfg.asr.volc_endpoint,
+                    "volc_resource_id": rt.cfg.asr.volc_resource_id,
+                    "has_volc_api_key": bool(rt.cfg.asr.volc_api_key()),
+                    "volc_end_window_size_ms": int(rt.cfg.asr.volc_end_window_size_ms),
+                    "volc_force_to_speech_ms": int(rt.cfg.asr.volc_force_to_speech_ms),
+                    "volc_enable_nonstream": bool(rt.cfg.asr.volc_enable_nonstream),
+                    "volc_idle_disconnect_s": float(rt.cfg.asr.volc_idle_disconnect_s),
                 },
                 "vad": {
                     "backend": rt.cfg.vad.backend,
@@ -437,6 +444,22 @@ def create_app(
                 r.cfg.asr.language = asr_in["language"].strip()
             if (v := _clamp_float(asr_in.get("timeout_s"), 3.0, 120.0)) is not None:
                 r.cfg.asr.timeout_s = v
+            if isinstance(asr_in.get("volc_endpoint"), str) and asr_in["volc_endpoint"].strip():
+                r.cfg.asr.volc_endpoint = _clean_ascii_field(asr_in["volc_endpoint"])
+            if isinstance(asr_in.get("volc_resource_id"), str) and asr_in["volc_resource_id"].strip():
+                r.cfg.asr.volc_resource_id = _clean_ascii_field(asr_in["volc_resource_id"])
+            if isinstance(asr_in.get("volc_api_key"), str):
+                val = _clean_ascii_field(asr_in["volc_api_key"])
+                r.cfg.asr.volc_api_key_value = val
+                r.cfg.asr.volc_api_key_cleared = val == ""
+            if (v := _clamp_int(asr_in.get("volc_end_window_size_ms"), 200, 3000)) is not None:
+                r.cfg.asr.volc_end_window_size_ms = v
+            if (v := _clamp_int(asr_in.get("volc_force_to_speech_ms"), 200, 10000)) is not None:
+                r.cfg.asr.volc_force_to_speech_ms = v
+            if isinstance(asr_in.get("volc_enable_nonstream"), bool):
+                r.cfg.asr.volc_enable_nonstream = asr_in["volc_enable_nonstream"]
+            if (v := _clamp_float(asr_in.get("volc_idle_disconnect_s"), 1.5, 15.0)) is not None:
+                r.cfg.asr.volc_idle_disconnect_s = v
 
             # VAD section
             vad_backend_changed = False

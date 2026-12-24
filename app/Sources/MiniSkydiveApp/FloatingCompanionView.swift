@@ -601,12 +601,13 @@ struct FloatingCompanionView: View {
                 Spacer()
                 Picker("", selection: $vm.asrMode) {
                     Text("Built-in Local").tag("local")
+                    Text("Doubao Stream").tag("volcengine")
                     Text("Remote API").tag("http")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 196)
+                .frame(width: 280)
             }
 
             if vm.asrMode == "local" {
@@ -617,6 +618,32 @@ struct FloatingCompanionView: View {
                     Text("On-device speech recognition")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                }
+            } else if vm.asrMode == "volcengine" {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Resource").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        TextField("volc.seedasr.sauc.duration", text: $vm.backendConfig.asrVolcResourceId)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                    }
+                    GridRow {
+                        Text("API Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            SecureField(vm.hasSavedVolcASRApiKey ? String(localized: "Saved (enter to replace)") : String(localized: "Volcengine API Key"), text: $vm.volcASRApiKeyInput)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                            if vm.hasSavedVolcASRApiKey {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(MSDesign.emerald)
+                                Button("Clear") { vm.applyConfig(clearVolcASRApiKey: true) }
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {

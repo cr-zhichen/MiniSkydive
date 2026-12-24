@@ -286,6 +286,7 @@ struct SettingsWindowView: View {
             Section("Speech Recognition") {
                 Picker("Engine", selection: $vm.asrMode) {
                     Text("Local").tag("local")
+                    Text("Doubao Stream").tag("volcengine")
                     Text("Custom API").tag("http")
                 }
                 .pickerStyle(.segmented)
@@ -302,6 +303,70 @@ struct SettingsWindowView: View {
                 if vm.asrMode == "local" {
                     Text("On-device speech recognition — works offline with no API key required.")
                         .font(.callout)
+                        .foregroundStyle(.secondary)
+                } else if vm.asrMode == "volcengine" {
+                    HStack {
+                        SecureField(
+                            vm.hasSavedVolcASRApiKey ? String(localized: "Saved (enter to replace)") : String(localized: "Volcengine API Key"),
+                            text: $vm.volcASRApiKeyInput
+                        )
+                        .font(.system(.body, design: .monospaced))
+                        if vm.hasSavedVolcASRApiKey {
+                            Button("Clear") { vm.applyConfig(clearVolcASRApiKey: true) }
+                        }
+                    }
+                    HStack {
+                        TextField("Resource ID", text: $vm.backendConfig.asrVolcResourceId)
+                            .font(.system(.body, design: .monospaced))
+                        Menu("Preset") {
+                            Button("Doubao 2.0 Duration (volc.seedasr.sauc.duration)") {
+                                vm.backendConfig.asrVolcResourceId = "volc.seedasr.sauc.duration"
+                            }
+                            Button("Doubao 1.0 Duration (volc.bigasr.sauc.duration)") {
+                                vm.backendConfig.asrVolcResourceId = "volc.bigasr.sauc.duration"
+                            }
+                            Button("Doubao 2.0 Concurrent (volc.seedasr.sauc.concurrent)") {
+                                vm.backendConfig.asrVolcResourceId = "volc.seedasr.sauc.concurrent"
+                            }
+                        }
+                        .fixedSize()
+                    }
+                    TextField("Volcengine WebSocket URL", text: $vm.backendConfig.asrVolcEndpoint)
+                        .font(.system(.body, design: .monospaced))
+
+                    Stepper(value: $vm.backendConfig.asrVolcEndWindowSizeMs, in: 200...3000, step: 100) {
+                        HStack {
+                            Text("Pause to Finalize")
+                            Spacer()
+                            Text("\(vm.backendConfig.asrVolcEndWindowSizeMs) ms")
+                                .font(.system(.body, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Stepper(value: $vm.backendConfig.asrVolcForceToSpeechMs, in: 200...10000, step: 100) {
+                        HStack {
+                            Text("Min Utterance Before Finalize")
+                            Spacer()
+                            Text("\(vm.backendConfig.asrVolcForceToSpeechMs) ms")
+                                .font(.system(.body, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Toggle("Two-pass nonstream refinement", isOn: $vm.backendConfig.asrVolcEnableNonstream)
+
+                    HStack {
+                        Text("Idle Auto-Disconnect")
+                        Slider(value: $vm.backendConfig.asrVolcIdleDisconnectS, in: 1.5...15.0, step: 0.5)
+                        Text(String(format: "%.1f s", vm.backendConfig.asrVolcIdleDisconnectS))
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 48, alignment: .trailing)
+                    }
+
+                    Text("Local VAD opens the stream when you speak and closes it after idle silence to avoid billing during quiet periods.")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
                     TextField("ASR Endpoint", text: $vm.asrEndpoint)

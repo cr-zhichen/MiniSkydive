@@ -19,6 +19,7 @@ import httpx
 import numpy as np
 
 from ..config import ASRConfig
+from .volcengine_asr import VolcengineStreamingASR
 
 _SENSEVOICE_FILES = ("tokens.txt", "model.int8.onnx")
 _SENSEVOICE_MIRRORS = (
@@ -312,11 +313,13 @@ class DynamicASR:
         local_asr: LocalSenseVoiceASR | None = None,
         http_asr: HttpFastASR | None = None,
         ws_asr: WebSocketStreamingASR | None = None,
+        volc_asr: VolcengineStreamingASR | None = None,
     ):
         self.cfg = cfg
         self._local = local_asr
         self._http = http_asr
         self._ws = ws_asr
+        self._volc = volc_asr
 
     def _effective_mode(self) -> str:
         mode = (self.cfg.mode or "local").strip().lower()
@@ -329,6 +332,8 @@ class DynamicASR:
         m = self._effective_mode()
         if m == "local":
             return "local:sensevoice-int8"
+        if m == "volcengine":
+            return f"volcengine:{self.cfg.volc_resource_id}"
         if m == "ws":
             return f"ws:{self.cfg.model}"
         if m == "mock":
@@ -341,6 +346,10 @@ class DynamicASR:
             if self._local is None:
                 self._local = LocalSenseVoiceASR(self.cfg)
             return self._local
+        if m == "volcengine":
+            if self._volc is None:
+                self._volc = VolcengineStreamingASR(self.cfg)
+            return self._volc
         if m == "ws":
             if self._ws is None:
                 self._ws = WebSocketStreamingASR(self.cfg)
@@ -350,6 +359,11 @@ class DynamicASR:
         if self._http is None:
             self._http = HttpFastASR(self.cfg)
         return self._http
+
+    def volcengine_backend(self) -> VolcengineStreamingASR:
+        if self._volc is None:
+            self._volc = VolcengineStreamingASR(self.cfg)
+        return self._volc
 
     async def prewarm(self) -> None:
         if self._effective_mode() == "local":
@@ -388,6 +402,6 @@ def make_asr(cfg: ASRConfig) -> FastASR:
     mode = cfg.mode.strip().lower()
     if mode == "mock":
         return MockASR()
-    if mode in ("local", "http", "ws", "auto"):
+    if mode in ("local", "volcengine", "http", "ws", "auto"):
         return DynamicASR(cfg)
     raise ValueError(f"unknown ASR mode: {cfg.mode!r}")
