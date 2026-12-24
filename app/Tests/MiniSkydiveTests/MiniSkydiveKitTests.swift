@@ -224,8 +224,11 @@ struct MiniSkydiveKitTests {
                 "has_api_key": true,
                 "timeout_s": 90.0,
                 "action_max_tokens": 1024,
+                "action_reasoning_effort": "minimal",
+                "action_thinking_budget": 512,
                 "reflect_max_tokens": 8192,
                 "reflect_reasoning_effort": "medium",
+                "reflect_thinking_budget": 2048,
                 "fallback_base_url": "https://fb.example.com/v1",
                 "fallback_model": "vlm-fast",
                 "has_fallback_api_key": true,
@@ -293,7 +296,10 @@ struct MiniSkydiveKitTests {
         let cfg = SkydiveSessionClient.parseRuntimeConfig(from: json)
         #expect(cfg.llmDialect == "gemini_live")
         #expect(cfg.llmTimeoutS == 90.0)
+        #expect(cfg.llmActionReasoningEffort == "minimal")
+        #expect(cfg.llmActionThinkingBudget == 512)
         #expect(cfg.llmReflectReasoningEffort == "medium")
+        #expect(cfg.llmReflectThinkingBudget == 2048)
         #expect(cfg.llmFallbackModel == "vlm-fast")
         #expect(cfg.llmHasFallbackToken == true)
         #expect(cfg.asrLanguage == "zh")

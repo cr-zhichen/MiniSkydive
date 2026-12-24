@@ -17,6 +17,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Protocol
+from urllib.parse import urlparse
 
 import httpx
 
@@ -180,14 +181,109 @@ class UnifiedDualModeLLM:
         base = sanitize_ascii_field(self.cfg.base_url).rstrip("/")
         return f"{base}/chat/completions"
 
-    def _supports_template_kwargs(self) -> bool:
+    def _hostname(self) -> str:
+        try:
+            return (urlparse((self.cfg.base_url or "").strip()).hostname or "").lower()
+        except ValueError:
+            return ""
+
+    def _thinking_provider(self) -> str:
         d = (self.cfg.dialect or "").strip().lower()
-        u = (self.cfg.base_url or "").strip().lower()
-        if d in ("openai", "gemini", "openai_realtime", "gemini_live"):
-            return False
-        if "api.openai.com" in u or "generativelanguage.googleapis.com" in u or self._is_opencode_endpoint():
-            return False
-        return True
+        if d in ("openai_realtime", "gemini_live") or self._is_opencode_endpoint():
+            return "none"
+        host = self._hostname()
+        if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+            return "openrouter"
+        if host == "api.openai.com" or d == "openai":
+            return "openai"
+        if host == "generativelanguage.googleapis.com" or d == "gemini":
+            return "gemini"
+        if host == "api.deepseek.com":
+            return "deepseek_official"
+        if host in ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com"):
+            return "dashscope"
+        if host in ("api.siliconflow.cn", "api.siliconflow.com"):
+            return "siliconflow"
+        return "template_kwargs"
+
+    def _supports_template_kwargs(self) -> bool:
+        return self._thinking_provider() == "template_kwargs"
+
+    def _apply_thinking_controls(
+        self,
+        payload: dict[str, Any],
+        *,
+        effort: str,
+        budget: int,
+    ) -> None:
+        provider = self._thinking_provider()
+        if provider == "none":
+            return
+        eff = (effort or "").strip().lower()
+        if eff == "disabled":
+            eff = "none"
+        bud = max(0, int(budget or 0))
+
+        if provider == "openrouter":
+            if eff == "none":
+                payload["reasoning"] = {"effort": "none"}
+            elif bud > 0:
+                payload["reasoning"] = {"max_tokens": bud}
+            elif eff in ("minimal", "low", "medium", "high", "xhigh"):
+                payload["reasoning"] = {"effort": eff}
+            return
+
+        if provider == "openai":
+            model_low = (self.cfg.model or "").strip().lower()
+            if model_low.startswith(("gpt-4", "gpt-3.5")):
+                return
+            if eff in ("none", "minimal", "low", "medium", "high", "xhigh"):
+                payload["reasoning_effort"] = eff
+            return
+
+        if provider == "gemini":
+            if eff == "none":
+                payload["reasoning_effort"] = "none"
+            elif bud > 0:
+                payload["google"] = {"thinking_config": {"thinking_budget": bud}}
+            elif eff in ("minimal", "low", "medium", "high", "xhigh"):
+                payload["reasoning_effort"] = eff
+            return
+
+        if provider == "deepseek_official":
+            if eff == "none":
+                payload["thinking"] = {"type": "disabled"}
+            elif eff in ("minimal", "low", "medium", "high", "xhigh"):
+                payload["thinking"] = {"type": "enabled"}
+                payload["reasoning_effort"] = eff
+            return
+
+        if provider in ("dashscope", "siliconflow"):
+            if eff == "none":
+                payload["enable_thinking"] = False
+            elif bud > 0:
+                payload["enable_thinking"] = True
+                payload["thinking_budget"] = max(128, min(32768, bud)) if provider == "siliconflow" else bud
+            elif eff in ("minimal", "low", "medium", "high", "xhigh"):
+                payload["enable_thinking"] = True
+            return
+
+        # Self-hosted vLLM / SGLang / Ollama OpenAI-compatible endpoints
+        if eff == "none":
+            template_kwargs: dict[str, Any] = {"enable_thinking": False}
+            if self.cfg.dialect.lower() == "deepseek":
+                template_kwargs["thinking_mode"] = "chat"
+            payload["chat_template_kwargs"] = template_kwargs
+        elif eff in ("minimal", "low", "medium", "high", "xhigh"):
+            template_kwargs = {
+                "enable_thinking": True,
+                "reasoning_effort": eff,
+            }
+            if self.cfg.dialect.lower() == "deepseek":
+                template_kwargs["thinking_mode"] = "thinking"
+            else:
+                payload["reasoning_effort"] = eff
+            payload["chat_template_kwargs"] = template_kwargs
 
     def build_fast_action_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -198,11 +294,11 @@ class UnifiedDualModeLLM:
             "max_tokens": self.cfg.action_max_tokens,
             "temperature": 0.1,
         }
-        if self._supports_template_kwargs():
-            template_kwargs: dict[str, Any] = {"enable_thinking": False}
-            if self.cfg.dialect.lower() == "deepseek":
-                template_kwargs["thinking_mode"] = "chat"
-            payload["chat_template_kwargs"] = template_kwargs
+        self._apply_thinking_controls(
+            payload,
+            effort=self.cfg.action_reasoning_effort,
+            budget=self.cfg.action_thinking_budget,
+        )
         return payload
 
     def build_low_reflect_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -214,16 +310,11 @@ class UnifiedDualModeLLM:
             "max_tokens": self.cfg.reflect_max_tokens,
             "response_format": {"type": "json_object"},
         }
-        if self._supports_template_kwargs():
-            template_kwargs: dict[str, Any] = {
-                "enable_thinking": True,
-                "reasoning_effort": self.cfg.reflect_reasoning_effort,
-            }
-            if self.cfg.dialect.lower() == "deepseek":
-                template_kwargs["thinking_mode"] = "thinking"
-            else:
-                payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
-            payload["chat_template_kwargs"] = template_kwargs
+        self._apply_thinking_controls(
+            payload,
+            effort=self.cfg.reflect_reasoning_effort,
+            budget=self.cfg.reflect_thinking_budget,
+        )
         return payload
 
     async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
@@ -339,11 +430,15 @@ class UnifiedDualModeLLM:
                     ),
                 }
             ]
-            rescue_payload = self.build_fast_action_payload(rescue_msgs)
-            rescue_payload["stream"] = False
-            rescue_payload.pop("stream_options", None)
-            rescue_payload["max_tokens"] = 512
-            rescue_payload["response_format"] = {"type": "json_object"}
+            rescue_payload: dict[str, Any] = {
+                "model": self.cfg.model,
+                "messages": rescue_msgs,
+                "stream": False,
+                "max_tokens": 512,
+                "temperature": 0.1,
+                "response_format": {"type": "json_object"},
+            }
+            self._apply_thinking_controls(rescue_payload, effort="none", budget=0)
             r2 = await self._client.post(self._endpoint(), headers=self._headers(), json=rescue_payload)
             if r2.status_code < 400:
                 c2 = r2.json().get("choices") or []
@@ -366,6 +461,8 @@ class UnifiedDualModeLLM:
         """
         import asyncio
 
+        if self._thinking_provider() != "template_kwargs":
+            return 0.0
         await self._ensure_dedup_probe()
         req_msgs = list(messages)
         if not req_msgs or req_msgs[-1].get("role") != "user":

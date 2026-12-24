@@ -235,8 +235,11 @@ def create_app(
                     "realtime_provider": resolve_realtime_provider(rt.cfg.llm),
                     "timeout_s": float(rt.cfg.llm.timeout_s),
                     "action_max_tokens": int(rt.cfg.llm.action_max_tokens),
+                    "action_reasoning_effort": rt.cfg.llm.action_reasoning_effort,
+                    "action_thinking_budget": int(rt.cfg.llm.action_thinking_budget),
                     "reflect_max_tokens": int(rt.cfg.llm.reflect_max_tokens),
                     "reflect_reasoning_effort": rt.cfg.llm.reflect_reasoning_effort,
+                    "reflect_thinking_budget": int(rt.cfg.llm.reflect_thinking_budget),
                     "fallback_base_url": rt.cfg.llm.fallback_base_url,
                     "fallback_model": rt.cfg.llm.fallback_model,
                     "has_fallback_api_key": bool(rt.cfg.llm.fallback_api_key()),
@@ -394,12 +397,20 @@ def create_app(
                     r.llm._client.timeout = httpx.Timeout(v, connect=10.0)  # type: ignore[attr-defined]
             if (v := _clamp_int(llm_in.get("action_max_tokens"), 128, 8192)) is not None:
                 r.cfg.llm.action_max_tokens = v
+            if isinstance(llm_in.get("action_reasoning_effort"), str):
+                effort = llm_in["action_reasoning_effort"].strip().lower()
+                if effort in ("default", "none", "minimal", "low", "medium", "high", "xhigh"):
+                    r.cfg.llm.action_reasoning_effort = effort
+            if (v := _clamp_int(llm_in.get("action_thinking_budget"), 0, 32768)) is not None:
+                r.cfg.llm.action_thinking_budget = v
             if (v := _clamp_int(llm_in.get("reflect_max_tokens"), 256, 32768)) is not None:
                 r.cfg.llm.reflect_max_tokens = v
             if isinstance(llm_in.get("reflect_reasoning_effort"), str):
                 effort = llm_in["reflect_reasoning_effort"].strip().lower()
-                if effort in ("minimal", "low", "medium", "high"):
+                if effort in ("default", "none", "minimal", "low", "medium", "high", "xhigh"):
                     r.cfg.llm.reflect_reasoning_effort = effort
+            if (v := _clamp_int(llm_in.get("reflect_thinking_budget"), 0, 32768)) is not None:
+                r.cfg.llm.reflect_thinking_budget = v
             if isinstance(llm_in.get("fallback_base_url"), str):
                 r.cfg.llm.fallback_base_url = _clean_ascii_field(llm_in["fallback_base_url"]).rstrip("/")
                 if hasattr(r.llm, "_fallback_active"):

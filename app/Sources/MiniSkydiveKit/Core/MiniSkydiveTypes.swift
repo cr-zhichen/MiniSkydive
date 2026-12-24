@@ -365,8 +365,11 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
     public var llmHasToken: Bool
     public var llmTimeoutS: Double
     public var llmActionMaxTokens: Int
+    public var llmActionReasoningEffort: String
+    public var llmActionThinkingBudget: Int
     public var llmReflectMaxTokens: Int
     public var llmReflectReasoningEffort: String
+    public var llmReflectThinkingBudget: Int
     public var llmFallbackBaseURL: String
     public var llmFallbackModel: String
     public var llmHasFallbackToken: Bool
@@ -432,8 +435,11 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         llmHasToken: Bool = false,
         llmTimeoutS: Double = 60.0,
         llmActionMaxTokens: Int = 768,
+        llmActionReasoningEffort: String = "none",
+        llmActionThinkingBudget: Int = 0,
         llmReflectMaxTokens: Int = 6144,
         llmReflectReasoningEffort: String = "low",
+        llmReflectThinkingBudget: Int = 0,
         llmFallbackBaseURL: String = "",
         llmFallbackModel: String = "",
         llmHasFallbackToken: Bool = false,
@@ -490,8 +496,11 @@ public struct BackendRuntimeConfig: Equatable, Sendable {
         self.llmHasToken = llmHasToken
         self.llmTimeoutS = llmTimeoutS
         self.llmActionMaxTokens = llmActionMaxTokens
+        self.llmActionReasoningEffort = llmActionReasoningEffort
+        self.llmActionThinkingBudget = llmActionThinkingBudget
         self.llmReflectMaxTokens = llmReflectMaxTokens
         self.llmReflectReasoningEffort = llmReflectReasoningEffort
+        self.llmReflectThinkingBudget = llmReflectThinkingBudget
         self.llmFallbackBaseURL = llmFallbackBaseURL
         self.llmFallbackModel = llmFallbackModel
         self.llmHasFallbackToken = llmHasFallbackToken

@@ -153,14 +153,32 @@ struct SettingsWindowView: View {
                 }
             }
 
-            Section("Advanced Model Parameters") {
-                Picker("Reflection Reasoning Effort", selection: $vm.backendConfig.llmReflectReasoningEffort) {
+            Section("Thinking & Output Controls") {
+                Picker("Fast Action Thinking", selection: $vm.backendConfig.llmActionReasoningEffort) {
+                    Text("Off").tag("none")
+                    Text("Model Default").tag("default")
                     Text("Minimal").tag("minimal")
                     Text("Low").tag("low")
                     Text("Medium").tag("medium")
                     Text("High").tag("high")
+                    Text("Extra High").tag("xhigh")
                 }
-                .pickerStyle(.segmented)
+
+                if vm.backendConfig.llmActionReasoningEffort != "none" {
+                    Stepper(value: $vm.backendConfig.llmActionThinkingBudget, in: 0...32768, step: 256) {
+                        HStack {
+                            Text("Fast Thinking Budget")
+                            Spacer()
+                            Text(
+                                vm.backendConfig.llmActionThinkingBudget == 0
+                                    ? String(localized: "By Effort")
+                                    : "\(vm.backendConfig.llmActionThinkingBudget) tok"
+                            )
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                }
 
                 Stepper(value: $vm.backendConfig.llmActionMaxTokens, in: 128...8192, step: 128) {
                     HStack {
@@ -169,6 +187,32 @@ struct SettingsWindowView: View {
                         Text("\(vm.backendConfig.llmActionMaxTokens)")
                             .font(.system(.body, design: .monospaced))
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                Picker("Slow Reflection Thinking", selection: $vm.backendConfig.llmReflectReasoningEffort) {
+                    Text("Off").tag("none")
+                    Text("Model Default").tag("default")
+                    Text("Minimal").tag("minimal")
+                    Text("Low").tag("low")
+                    Text("Medium").tag("medium")
+                    Text("High").tag("high")
+                    Text("Extra High").tag("xhigh")
+                }
+
+                if vm.backendConfig.llmReflectReasoningEffort != "none" {
+                    Stepper(value: $vm.backendConfig.llmReflectThinkingBudget, in: 0...32768, step: 256) {
+                        HStack {
+                            Text("Slow Thinking Budget")
+                            Spacer()
+                            Text(
+                                vm.backendConfig.llmReflectThinkingBudget == 0
+                                    ? String(localized: "By Effort")
+                                    : "\(vm.backendConfig.llmReflectThinkingBudget) tok"
+                            )
+                            .font(.system(.body, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        }
                     }
                 }
 
@@ -190,6 +234,10 @@ struct SettingsWindowView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 48, alignment: .trailing)
                 }
+
+                Text("Automatically adapts official thinking parameters for OpenRouter, OpenAI, Gemini, DeepSeek, DashScope, SiliconFlow, and local vLLM.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Fallback Model") {

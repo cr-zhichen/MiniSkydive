@@ -41,6 +41,153 @@ def test_qwen4_and_deepseek_dialects_toggle_thinking_correctly():
     }
 
 
+def test_official_providers_thinking_controls_for_fast_and_slow():
+    # 1. OpenRouter: unified `reasoning` object (effort vs max_tokens mutually exclusive, no chat_template_kwargs)
+    or_default = UnifiedDualModeLLM(
+        LLMConfig(base_url="https://openrouter.ai/api/v1", model="google/gemini-2.5-flash")
+    )
+    or_fast = or_default.build_fast_action_payload([])
+    or_slow = or_default.build_low_reflect_payload([])
+    assert or_fast["reasoning"] == {"effort": "none"}
+    assert or_slow["reasoning"] == {"effort": "low"}
+    assert "chat_template_kwargs" not in or_fast and "chat_template_kwargs" not in or_slow
+    assert "reasoning_effort" not in or_fast and "reasoning_effort" not in or_slow
+
+    or_budget = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://openrouter.ai/api/v1",
+            model="anthropic/claude-3.7-sonnet",
+            action_reasoning_effort="low",
+            action_thinking_budget=512,
+            reflect_reasoning_effort="high",
+            reflect_thinking_budget=4096,
+        )
+    )
+    assert or_budget.build_fast_action_payload([])["reasoning"] == {"max_tokens": 512}
+    assert or_budget.build_low_reflect_payload([])["reasoning"] == {"max_tokens": 4096}
+
+    # OpenRouter "default" with 0 budget omits reasoning completely
+    or_omit = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://openrouter.ai/api/v1",
+            model="google/gemini-2.5-flash",
+            action_reasoning_effort="default",
+            reflect_reasoning_effort="default",
+        )
+    )
+    assert "reasoning" not in or_omit.build_fast_action_payload([])
+    assert "reasoning" not in or_omit.build_low_reflect_payload([])
+
+    # 2. OpenAI official: top-level `reasoning_effort` for reasoning models, skipped for legacy gpt-4*
+    oai_r = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://api.openai.com/v1",
+            model="gpt-5",
+            action_reasoning_effort="minimal",
+            reflect_reasoning_effort="high",
+        )
+    )
+    assert oai_r.build_fast_action_payload([])["reasoning_effort"] == "minimal"
+    assert oai_r.build_low_reflect_payload([])["reasoning_effort"] == "high"
+    assert "chat_template_kwargs" not in oai_r.build_fast_action_payload([])
+
+    oai_4o = UnifiedDualModeLLM(LLMConfig(base_url="https://api.openai.com/v1", model="gpt-4o"))
+    assert "reasoning_effort" not in oai_4o.build_fast_action_payload([])
+    assert "reasoning_effort" not in oai_4o.build_low_reflect_payload([])
+
+    # 3. Google Gemini OpenAI-compatible: `reasoning_effort` vs `google.thinking_config.thinking_budget`
+    gem = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            model="gemini-2.5-flash",
+            action_reasoning_effort="none",
+            reflect_reasoning_effort="medium",
+        )
+    )
+    assert gem.build_fast_action_payload([])["reasoning_effort"] == "none"
+    assert gem.build_low_reflect_payload([])["reasoning_effort"] == "medium"
+
+    gem_bud = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            model="gemini-2.5-flash",
+            reflect_reasoning_effort="low",
+            reflect_thinking_budget=2048,
+        )
+    )
+    gem_bud_payload = gem_bud.build_low_reflect_payload([])
+    assert gem_bud_payload["google"] == {"thinking_config": {"thinking_budget": 2048}}
+    assert "reasoning_effort" not in gem_bud_payload
+
+    # 4. DeepSeek official: top-level `thinking` + `reasoning_effort`
+    ds_off = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://api.deepseek.com/v1",
+            model="deepseek-chat",
+            action_reasoning_effort="none",
+            reflect_reasoning_effort="high",
+        )
+    )
+    ds_fast = ds_off.build_fast_action_payload([])
+    ds_slow = ds_off.build_low_reflect_payload([])
+    assert ds_fast["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in ds_fast
+    assert ds_slow["thinking"] == {"type": "enabled"}
+    assert ds_slow["reasoning_effort"] == "high"
+    assert "chat_template_kwargs" not in ds_fast
+
+    # Proxy path mentioning api.deepseek.com does not trigger DeepSeek official host rule
+    proxy = UnifiedDualModeLLM(LLMConfig(base_url="https://proxy.example/api.deepseek.com/v1", model="ds"))
+    assert "thinking" not in proxy.build_fast_action_payload([])
+    assert "chat_template_kwargs" in proxy.build_fast_action_payload([])
+
+    # 5. DashScope & SiliconFlow: top-level `enable_thinking` + `thinking_budget`
+    dash = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+            model="qwen-vl-max",
+            action_reasoning_effort="none",
+            reflect_reasoning_effort="medium",
+            reflect_thinking_budget=3072,
+        )
+    )
+    assert dash.build_fast_action_payload([])["enable_thinking"] is False
+    assert "thinking_budget" not in dash.build_fast_action_payload([])
+    dash_slow = dash.build_low_reflect_payload([])
+    assert dash_slow["enable_thinking"] is True
+    assert dash_slow["thinking_budget"] == 3072
+
+    sf = UnifiedDualModeLLM(
+        LLMConfig(
+            base_url="https://api.siliconflow.cn/v1",
+            model="Qwen/Qwen3-32B",
+            action_reasoning_effort="none",
+            reflect_reasoning_effort="low",
+            reflect_thinking_budget=64,  # clamps to SiliconFlow min 128
+        )
+    )
+    assert sf.build_fast_action_payload([])["enable_thinking"] is False
+    sf_slow = sf.build_low_reflect_payload([])
+    assert sf_slow["enable_thinking"] is True
+    assert sf_slow["thinking_budget"] == 128
+
+    # 6. Cloud endpoints skip GPU KV-cache prefill_cache
+    requests: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        requests.append(req)
+        return httpx.Response(200, json={"choices": []})
+
+    async def _run_prefill() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            for url in ("https://openrouter.ai/api/v1", "https://api.deepseek.com/v1", "https://api.openai.com/v1"):
+                llm = UnifiedDualModeLLM(LLMConfig(base_url=url, model="m"), http_client=client)
+                assert await llm.prefill_cache([{"role": "user", "content": "x"}]) == 0.0
+
+    asyncio.run(_run_prefill())
+    assert requests == []
+
+
 def test_sse_stream_and_low_reflection_mock_transport():
     def handler(req: httpx.Request) -> httpx.Response:
         body = json.loads(req.content.decode())
