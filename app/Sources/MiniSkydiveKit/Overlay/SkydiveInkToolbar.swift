@@ -12,7 +12,7 @@ final class SkydiveInkToolbar: NSPanel {
     private let brush = InkButton()
     private let swatch = InkButton()
     weak var controller: OverlayController?
-    private let display: NSScreen
+    private var display: NSScreen
 
     init(screen: NSScreen) {
         display = screen
@@ -91,6 +91,16 @@ final class SkydiveInkToolbar: NSPanel {
             if !isVisible { orderFrontRegardless() }
         }
         if !visible && isVisible { orderOut(nil) }
+    }
+
+    func move(to screen: NSScreen) {
+        display = screen
+        let area = screen.visibleFrame
+        let rect = NSRect(x: area.maxX - frame.width - 24, y: area.maxY - frame.height - 20,
+                          width: frame.width, height: frame.height)
+        if rect != frame {
+            setFrame(rect, display: true)
+        }
     }
 
     @objc private func clearPressed() { controller?.clearInk() }

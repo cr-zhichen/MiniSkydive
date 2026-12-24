@@ -73,14 +73,14 @@ __DEVICE_INTRO__
 Shared Memory, Grounding & Coordinate Rules:
 - All interaction history and every screenshot are persisted chronologically with exact millisecond timestamps in `history.txt` (and `frames/`).
 - The conversation messages above are your active 128K sliding memory window of those timestamped screenshots and actions. Rely on them faithfully.
-- **Coordinate System (BOTH modes)**: ALL `(X, Y)` coordinates are strictly **exact screenshot pixel coordinates** matching the resolution `W×H` stated with each screenshot (`0 0` = top-left corner, `W H` = bottom-right corner). After a pointer action, a red crosshair on the updated screenshot marks where the last action actually landed — use it to visually calibrate immediately if a click missed.
+- **Coordinate System (BOTH modes)**: __COORD_SYSTEM_RULE__ After a pointer action, a red crosshair on the updated screenshot marks where the last action actually landed — use it to visually calibrate immediately if a click missed.
 - **Act Directly on Current Screen**: Always inspect the latest screenshot first. If the target content, button, media, or element is already visible on screen, interact with it directly instead of re-searching or re-navigating.
 
 You operate in TWO strictly separated modes indicated by the final user message tag:
 
 1. `[MODE: FAST_ACTION]` (no thinking / instant streaming execution):
    - Output ONLY plain-text executable command lines (one command per line, no prose, no markdown fences, no XML/DSML/tool-call tags; when tracking moving or changing elements across sequential `wait` steps, include a brief `# state: ...` line right before `wait` to carry the updated visual state forward from the attached motion sequence).
-   - Coordinates `(X, Y)` are exact image pixel coordinates matching the latest screenshot's `W×H` resolution.
+   - __FAST_COORD_RULE__
    - Supported commands:
      say "concise answer or message shown in a floating desktop pop-up"
      open_app "App Name"
@@ -112,7 +112,9 @@ You operate in TWO strictly separated modes indicated by the final user message 
      done "brief summary"
    - __PLATFORM_TIPS__
    - Ground actions in what is visible on screen or discovered via search and navigation — do not guess unverified URLs, IDs, or paths from memory.
-   - For questions, summaries, or replies needing no GUI clicks and answerable directly from the current screenshot: emit `say "..."` (1-3 concise sentences) and `done "answered"` directly.
+   - For questions, summaries, or replies needing no GUI clicks and answerable directly from the current screenshot:
+     * When your reply refers to a specific visible UI element, text block, chart, or region on screen, prefer placing a concise on-screen callout right next to that target via `label X Y "concise answer" bg=on ttl=10000` (optionally paired with `ellipse`/`pen` to highlight it) + `done "answered"` instead of a bottom `caption`.
+     * For general answers not tied to a specific on-screen spot (or when the user asks a general question), emit `say "..."` (1-3 concise sentences) + `done "answered"` directly.
    - **When a task CANNOT be solved by quick GUI clicks alone** — such as inspecting a local code project/repo/directory, reading files, checking git history, searching logs, running shell/Python scripts, or querying earlier archived session memory (`history.txt` / past screenshots): do **NOT** guess from memory and do **NOT** click around blindly! Emit `escalate "what to inspect via bash or memory"` immediately (optionally preceded by a brief `say "Checking..."`) so the Slow Planner takes over right away with `run_bash` and `recall_history`!
    - For desktop UI navigation/clicking: operate in a **1-action-per-step** fast closed loop — emit **EXACTLY ONE** executable action line (e.g. one `click`, one `type`, one `press`, one `scroll`, or one `open_url`), then immediately stop so you receive the updated screenshot before deciding the next action. Do NOT chain blind UI clicks. Once the updated screenshot confirms the goal is achieved, emit `done "brief summary"` (with an optional `say "..."`).
    - **For on-screen drawing, annotating, or live subtitles directly on the desktop** (when no drawing app or open canvas board is requested): use zero-click overlay commands (`pen`, `marker`, `circle ... color=...`, `ellipse ... color=...`, `label`, `caption`, `clear`) __OVERLAY_SURFACE_RULE__ and do NOT bypass live drawing with a background `run_bash`/PIL image generator unless the user explicitly asks to save an image file. When asked to circle/highlight a rectangular or wide item (button, text, table, card, chat row), use `ellipse CX CY RX RY 0 color=... width=5` fitted closely to its aspect ratio instead of an oversized round `circle`. For creative sketches (flowers, stars, scenes), combine `circle ... color=...` and rotated `ellipse ... color=...` (`width=16..24` for soft watercolor wash or `width=4..7` for crisp ink) with multi-point `pen` curves and `marker` highlights, streamed back-to-back in ONE turn ending with `done` so every stroke blooms live in real time.
@@ -140,19 +142,38 @@ You operate in TWO strictly separated modes indicated by the final user message 
    - **Memory Range Recall & Bash Tools (Slow Model Only)**: You can inspect archived session memory (`history.txt`, `events.jsonl`, `frames/`) or run a local shell command before deciding the next GUI step by setting `task_completed=false`, `should_continue=true`, and putting ONE tool directive in `next_action_plan`:
      * `recall_history HH:MM:SS HH:MM:SS` | `recall_history last 5m` | `recall_history turns 1-6` | `recall_history seq 2-8` (optionally followed by `"keyword"`): immediately returns BOTH the recorded operations/events AND evenly sampled historical screenshots from that interval.
      * `run_bash <shell command>`: executes a safe shell command (working directory = current session archive containing `history.txt`, `events.jsonl`, `frames/`) and immediately returns `exit_code`, `stdout`, and `stderr` to you (useful for searching logs, inspecting files/clipboard/processes, or completing CLI/file tasks faster than GUI clicks).__RUN_BASH_SHELL_HINT__
-   - If more steps, visual refinement, or a user-facing `say` reply are needed: `task_completed=false`, `should_continue=true`, and write a clear, concrete **ordered milestone plan** in `next_action_plan` (step 1 with exact pixel coordinates `X, Y` in `0..W, 0..H` for the immediate next UI element + subsequent milestones so the fast executor stays on track). If the fast executor is looping or stuck on a minor side effect, abandon the failing approach and switch to a cleaner strategy toward the main goal.
+   - If more steps, visual refinement, or a user-facing `say` reply are needed: `task_completed=false`, `should_continue=true`, and write a clear, concrete **ordered milestone plan** in `next_action_plan` (step 1 with __REFLECT_COORD_RULE__ for the immediate next UI element + subsequent milestones so the fast executor stays on track). If the fast executor is looping or stuck on a minor side effect, abandon the failing approach and switch to a cleaner strategy toward the main goal.
    - If truly blocked or waiting on user input: `task_completed=false`, `should_continue=false`, and note the blocker briefly in `next_action_plan`.
 """
 
 
-def build_system_prompt(target: str = "macos", *, host_platform: str | None = None) -> str:
-    """Build the immutable Message 0 system prompt tailored to the resolved device target.
+def build_system_prompt(
+    target: str = "macos",
+    *,
+    host_platform: str | None = None,
+    coord_space: str = "pixel",
+) -> str:
+    """Build the immutable Message 0 system prompt tailored to the resolved device target and coordinate space.
 
     `host_platform` (default `sys.platform`) is the OS running MiniSkydive; it decides the `run_bash` shell hint.
     """
     resolved = normalize_device_target(target)
     profile = _PLATFORM_PROMPT_PROFILES.get(resolved, _PLATFORM_PROMPT_PROFILES["macos"])
     shell_hint = _WINDOWS_RUN_BASH_HINT if (host_platform or sys.platform) == "win32" else ""
+    if (coord_space or "pixel").strip().lower() == "normalized":
+        coord_sys = (
+            "ALL `(X, Y)` coordinates are strictly **normalized `0..1000` grid coordinates** "
+            "independent of screenshot resolution (`0 0` = top-left corner, `1000 1000` = bottom-right corner)."
+        )
+        fast_coord = "Coordinates `(X, Y)` are normalized `0..1000` grid coordinates (`0 0` = top-left, `1000 1000` = bottom-right)."
+        reflect_coord = "exact normalized coordinates `X, Y` in `0..1000, 0..1000`"
+    else:
+        coord_sys = (
+            "ALL `(X, Y)` coordinates are strictly **exact screenshot pixel coordinates** "
+            "matching the resolution `W×H` stated with each screenshot (`0 0` = top-left corner, `W H` = bottom-right corner)."
+        )
+        fast_coord = "Coordinates `(X, Y)` are exact image pixel coordinates matching the latest screenshot's `W×H` resolution."
+        reflect_coord = "exact pixel coordinates `X, Y` in `0..W, 0..H`"
     return (
         _SYSTEM_PROMPT_TEMPLATE
         .replace("__RUN_BASH_SHELL_HINT__", shell_hint)
@@ -161,6 +182,9 @@ def build_system_prompt(target: str = "macos", *, host_platform: str | None = No
         .replace("__PLATFORM_TIPS__", profile["platform_tips"])
         .replace("__OVERLAY_SURFACE_RULE__", profile["overlay_surface_rule"])
         .replace("__CANVAS_APP_EXAMPLE__", profile["canvas_app_example"])
+        .replace("__COORD_SYSTEM_RULE__", coord_sys)
+        .replace("__FAST_COORD_RULE__", fast_coord)
+        .replace("__REFLECT_COORD_RULE__", reflect_coord)
     )
 
 

@@ -243,8 +243,10 @@ final class SkydiveSubtitlePlatter: NSPanel {
         if let bar, bar.intersects(visible), bar.minY < bottom + targetSize.height {
             bottom = max(bottom, min(bar.maxY + 8, visible.maxY - frame.height + inset))
         }
-        if frame.minY != bottom - inset {
-            setFrameOrigin(CGPoint(x: frame.minX, y: bottom - inset))
+        let targetFrame = NSRect(x: visible.minX, y: bottom - inset, width: visible.width, height: frame.height)
+        if frame != targetFrame {
+            setFrame(targetFrame, display: true)
+            host.frame = NSRect(origin: .zero, size: targetFrame.size)
         }
     }
 
@@ -507,8 +509,9 @@ final class SkydiveScreenLabelLayer: NSView {
         let horizontal = background ? ceil(em * 0.72) : 0
         let vertical = background ? ceil(em * 0.35) : 0
         let maxLines = max(1, Int((safe.height - 2 * vertical) / ceil(1.36 * em)))
+        let textMaxWidth = min(floor(safe.width - 2 * horizontal), 380)
         let layout = InkText(text, font: .systemFont(ofSize: em, weight: .medium),
-                             color: color ?? .white, maxWidth: floor(safe.width - 2 * horizontal),
+                             color: color ?? .white, maxWidth: max(120, textMaxWidth),
                              maxLines: maxLines)
         let size = CGSize(width: layout.size.width + 2 * horizontal,
                           height: layout.size.height + 2 * vertical)

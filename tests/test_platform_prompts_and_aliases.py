@@ -273,3 +273,126 @@ def test_run_bash_cmd_exe_hint_only_on_windows_hosts() -> None:
             prompt = build_system_prompt(target, host_platform=host)
             assert "cmd.exe" not in prompt
             assert "__RUN_BASH_SHELL_HINT__" not in prompt
+
+
+def test_coord_space_prompt_and_escalate_retains_crosshair_frame(tmp_path: Path) -> None:
+    import io
+    from PIL import Image
+    from skydive_agent.types import ScreenFrame
+
+    pix = build_system_prompt("macos", coord_space="pixel")
+    norm = build_system_prompt("macos", coord_space="normalized")
+    assert "exact screenshot pixel coordinates" in pix
+    assert "normalized `0..1000` grid coordinates" in norm
+    assert "label X Y" in pix and "label X Y" in norm
+    for p in (pix, norm):
+        assert "__COORD_SYSTEM_RULE__" not in p
+        assert "__FAST_COORD_RULE__" not in p
+        assert "__REFLECT_COORD_RULE__" not in p
+
+    # Verify switching coord_space via /v1/config hot-syncs Message 0 system prompt
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path / "runs_api")
+    cfg.context.persistent_desktop_memory = False
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+    rt_api = SkyDiveRuntime(
+        cfg,
+        llm=_PromptCapturingLLM(),
+        asr=MockASR(),
+        executor=DryRunExecutor(),
+        history=HistoryStore(tmp_path / "runs_api", session_id="coord-hot"),
+    )
+    app = create_app(runtime=rt_api)
+    with TestClient(app) as client:
+        r = client.post("/v1/config", json={"agent": {"coord_space": "normalized"}})
+        assert r.status_code == 200
+        assert "normalized `0..1000` grid coordinates" in rt_api.memory.system_prompt
+
+    # Verify escalating after a click still feeds the annotated crosshair frame + marker note to reflector
+    buf = io.BytesIO()
+    Image.new("RGB", (640, 400), color=(240, 240, 240)).save(buf, format="JPEG")
+    jpg = buf.getvalue()
+
+    class _ClickThenEscalateLLM:
+        def __init__(self) -> None:
+            self.step = 0
+            self.reflect_messages: list[dict[str, Any]] = []
+            self.last_usage: dict[str, Any] = {}
+            self.last_ttft_ms: float | None = None
+
+        async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+            self.step += 1
+            if self.step == 1:
+                yield "click 320 200\n"
+            else:
+                yield 'escalate "click did not work"\n'
+
+        async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+            self.reflect_messages = list(messages)
+            return LLMCallResult(
+                content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}',
+                reasoning_content="",
+                usage={"prompt_tokens": 100, "completion_tokens": 10},
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg2 = AppConfig()
+    cfg2.context.runs_dir = str(tmp_path / "runs_rt")
+    cfg2.context.persistent_desktop_memory = False
+    cfg2.agent.dry_run = True
+    cfg2.agent.auto_capture_screen = False
+    cfg2.agent.post_action_settle_ms = 0
+    cfg2.agent.reflect_mode = "always"
+    cfg2.agent.coord_space = "normalized"
+
+    llm2 = _ClickThenEscalateLLM()
+    rt = SkyDiveRuntime(
+        cfg2,
+        llm=llm2,
+        asr=MockASR(),
+        executor=DryRunExecutor(),
+        history=HistoryStore(cfg2.context.runs_dir, session_id="t_crosshair"),
+        frame_provider=lambda seq: ScreenFrame(jpeg_bytes=jpg, width=640, height=400, seq=seq),
+    )
+    asyncio.run(rt.submit_text("click target", wait=True))
+    assert llm2.reflect_messages
+    last_user = llm2.reflect_messages[-1]
+    assert isinstance(last_user["content"], list)
+    text_parts = [p["text"] for p in last_user["content"] if p.get("type") == "text"]
+    img_parts = [p for p in last_user["content"] if p.get("type") == "image_url"]
+    joined = "\n".join(text_parts)
+    assert len(img_parts) >= 1, "reflector must receive the last annotated crosshair screenshot after escalate"
+    assert "(320, 200)" in joined
+    assert "0..1000" in joined
+
+
+def test_ax_ui_context_formatting_and_utterance_dedup() -> None:
+    import time
+    from skydive_agent.api.skydive_session import _normalize_utterance
+    from skydive_agent.types import ScreenFrame
+
+    frame = ScreenFrame(jpeg_bytes=b"", width=1280, height=830, seq=1)
+    ctx = {
+        "app": "Antigravity",
+        "ts": time.monotonic(),
+        "elements": [
+            {"role": "button", "label": "发送", "nx": 0.746, "ny": 0.829},
+            {"role": "link", "label": "OpenRouter", "nx": 0.227, "ny": 0.440},
+        ],
+    }
+    pix_block = SkyDiveRuntime._format_ui_context(ctx, frame, "pixel")
+    assert "Antigravity" in pix_block
+    assert '[button] "发送" @ (955, 688)' in pix_block
+    assert '[link] "OpenRouter" @ (291, 365)' in pix_block
+
+    norm_block = SkyDiveRuntime._format_ui_context(ctx, frame, "normalized")
+    assert '[button] "发送" @ (746, 829)' in norm_block
+    assert '[link] "OpenRouter" @ (227, 440)' in norm_block
+
+    stale_ctx = {**ctx, "ts": time.monotonic() - 10.0}
+    assert SkyDiveRuntime._format_ui_context(stale_ctx, frame, "pixel") == ""
+
+    assert _normalize_utterance("打开 Edge 浏览器。") == _normalize_utterance("打开Edge浏览器")

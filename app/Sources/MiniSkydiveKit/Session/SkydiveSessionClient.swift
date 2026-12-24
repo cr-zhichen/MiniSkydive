@@ -14,12 +14,14 @@ public protocol SkydiveSessionDelegate: AnyObject {
     func sessionDidUpdateTask(_ task: TaskRecord)
     func sessionDidExecuteClick(atDisplayPoint point: CGPoint)
     func sessionDidMoveVirtualCursor(atDisplayPoint point: CGPoint, verb: String)
+    func sessionDidChangeTargetDisplay(_ displayId: CGDirectDisplayID)
     func sessionDidUpdateMicLevel(_ level: Float)
     func sessionDidReceiveError(code: String, message: String)
 }
 
 public extension SkydiveSessionDelegate {
     func sessionDidMoveVirtualCursor(atDisplayPoint point: CGPoint, verb: String) {}
+    func sessionDidChangeTargetDisplay(_ displayId: CGDirectDisplayID) {}
 }
 
 /// Clean-room WebSocket + HTTP client connecting MiniSkydive macOS UI, ScreenCaptureEngine,
@@ -30,6 +32,8 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
     public let screenCapture = ScreenCaptureEngine()
     public let micCapture = MicCaptureEngine()
     public let executor = QuartzActionExecutor()
+    private let axCollector = AccessibilityContextCollector()
+    private let axQueue = DispatchQueue(label: "ai.miniskydive.axcollect", qos: .utility)
 
     private var urlSession: URLSession!
     private var webSocket: URLSessionWebSocketTask?
@@ -522,14 +526,24 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 payload: jpegData
             )
             self.sendBinary(packet)
-            self.sendJSON(type: "media.frame.meta", data: [
-                "seq": Int(meta.sequence),
-                "display": meta.displayId,
-                "width": meta.width,
-                "height": meta.height,
-                "changed_rect": meta.changedRect,
-                "change_ratio": meta.changeRatio,
-            ])
+            let dispId = CGDirectDisplayID(meta.displayId)
+            self.axQueue.async { [weak self] in
+                guard let self, !self.isStopped else { return }
+                var metaPayload: [String: Any] = [
+                    "seq": Int(meta.sequence),
+                    "display": meta.displayId,
+                    "width": meta.width,
+                    "height": meta.height,
+                    "changed_rect": meta.changedRect,
+                    "change_ratio": meta.changeRatio,
+                ]
+                if let snap = self.axCollector.collectSnapshot(displayId: dispId, minIntervalSeconds: 0.5),
+                   !snap.elements.isEmpty {
+                    metaPayload["frontmost_app"] = snap.appName
+                    metaPayload["ax_elements"] = snap.elements.map { $0.toWireDict() }
+                }
+                self.sendJSON(type: "media.frame.meta", data: metaPayload)
+            }
         }
 
         micCapture.onPCMChunk = { [weak self] pcmData, level in
@@ -561,6 +575,10 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
             if self.screenCapture.permissionDenied {
                 self.notifyMain { $0.sessionDidReceiveError(code: "screen", message: msg) }
             }
+        }
+
+        screenCapture.onActiveDisplayChanged = { [weak self] displayId in
+            self?.notifyMain { $0.sessionDidChangeTargetDisplay(displayId) }
         }
     }
 
@@ -675,6 +693,11 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
 
         case "live.activity":
             let speaking = (d["active"] as? Bool) ?? false
+            if speaking {
+                Task { [weak self] in
+                    await self?.screenCapture.switchToCursorDisplayIfNeeded()
+                }
+            }
             notifyMain { $0.sessionDidUpdateVoiceActivity(speaking: speaking) }
 
         case "live.transcript":
@@ -705,7 +728,10 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                     y: bounds.origin.y + CGFloat(min(max(0.0, ny), 1.0)) * bounds.height
                 )
                 let verb = (d["verb"] as? String) ?? "move"
-                notifyMain { $0.sessionDidMoveVirtualCursor(atDisplayPoint: pt, verb: verb) }
+                notifyMain {
+                    $0.sessionDidChangeTargetDisplay(dispId)
+                    $0.sessionDidMoveVirtualCursor(atDisplayPoint: pt, verb: verb)
+                }
             }
 
         case "task.updated":
@@ -733,12 +759,23 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                     sequence: meta.sequence,
                     payload: data
                 )
+                let dispId = CGDirectDisplayID(meta.displayId)
+                let snap = await withCheckedContinuation { (cont: CheckedContinuation<AXWindowSnapshot?, Never>) in
+                    self.axQueue.async { [weak self] in
+                        cont.resume(returning: self?.axCollector.collectSnapshot(displayId: dispId, minIntervalSeconds: 0))
+                    }
+                }
                 self.sendBinary(packet) { [weak self] in
-                    self?.sendJSON(type: "media.frame.result", data: [
+                    var resPayload: [String: Any] = [
                         "request_id": requestId,
                         "ok": true,
                         "seq": Int(meta.sequence),
-                    ])
+                    ]
+                    if let snap, !snap.elements.isEmpty {
+                        resPayload["frontmost_app"] = snap.appName
+                        resPayload["ax_elements"] = snap.elements.map { $0.toWireDict() }
+                    }
+                    self?.sendJSON(type: "media.frame.result", data: resPayload)
                 }
             }
 
@@ -760,8 +797,9 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                 for cmd in cmds {
                     let frameSz = self.screenCapture.latestFrameSize
                     let dispId = self.screenCapture.activeDisplayId
+                    let targetDisplay = cmd.displayId.map { CGDirectDisplayID($0) } ?? dispId
                     if let parsed = QuartzActionExecutor.parse(line: cmd.line) {
-                        let bounds = CGDisplayBounds(cmd.displayId.map { CGDirectDisplayID($0) } ?? dispId)
+                        let bounds = CGDisplayBounds(targetDisplay)
                         let pointerInfo: (pt: CGPoint, isClick: Bool, verb: String)? = {
                             switch parsed {
                             case .move(let x, let y):
@@ -778,6 +816,7 @@ public final class SkydiveSessionClient: NSObject, URLSessionWebSocketDelegate {
                         }()
                         if let info = pointerInfo {
                             self.notifyMain {
+                                $0.sessionDidChangeTargetDisplay(targetDisplay)
                                 $0.sessionDidMoveVirtualCursor(atDisplayPoint: info.pt, verb: info.verb)
                                 if info.isClick {
                                     $0.sessionDidExecuteClick(atDisplayPoint: info.pt)

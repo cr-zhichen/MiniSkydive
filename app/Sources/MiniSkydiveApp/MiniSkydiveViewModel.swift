@@ -81,6 +81,12 @@ final class MiniSkydiveViewModel: ObservableObject {
             session.setNonIntrusiveCursorMode(nonIntrusiveCursorMode)
         }
     }
+    @Published var indicatorStyle: FloatingIndicatorStyle {
+        didSet {
+            defaults.set(indicatorStyle.rawValue, forKey: "ms.indicatorStyle")
+        }
+    }
+    @Published var activeTargetDisplayId: CGDirectDisplayID = CGMainDisplayID()
 
     // Vision LLM / Realtime API + ASR API + Full Backend Config
     @Published var backendConfig: BackendRuntimeConfig = BackendRuntimeConfig()
@@ -188,6 +194,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.routeRepliesToCaptions = defaults.bool(forKey: "ms.routeCaptions")
         self.virtualCursorEnabled = defaults.object(forKey: "ms.virtualCursor") == nil ? true : defaults.bool(forKey: "ms.virtualCursor")
         self.nonIntrusiveCursorMode = defaults.object(forKey: "ms.nonIntrusiveCursor") == nil ? true : defaults.bool(forKey: "ms.nonIntrusiveCursor")
+        self.indicatorStyle = FloatingIndicatorStyle(rawValue: defaults.string(forKey: "ms.indicatorStyle") ?? "") ?? .orb
         self.llmDialect = defaults.string(forKey: "ms.saved.llmDialect") ?? "deepseek"
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
@@ -878,9 +885,12 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
             if useCaption {
                 self.overlay.showCaption(text, ttlMs: 8000, isTranscript: false)
             }
+            let autoDismiss: Double? = (self.indicatorStyle == .orb)
+                ? (text.count > 160 ? 15.0 : 9.0)
+                : (text.count > 160 ? nil : 12.0)
             self.presentBubble(
                 LiveBubble(text: text, isTranscript: false, isFinal: true, usesScreenCaption: useCaption),
-                autoDismissAfter: text.count > 160 ? nil : 12.0
+                autoDismissAfter: autoDismiss
             )
         }
     }
@@ -918,6 +928,15 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
     nonisolated func sessionDidMoveVirtualCursor(atDisplayPoint point: CGPoint, verb: String) {
         Task { @MainActor in
             self.overlay.showVirtualCursor(atDisplayPoint: point, verb: verb)
+        }
+    }
+
+    nonisolated func sessionDidChangeTargetDisplay(_ displayId: CGDirectDisplayID) {
+        Task { @MainActor in
+            if self.activeTargetDisplayId != displayId {
+                self.activeTargetDisplayId = displayId
+            }
+            self.overlay.moveToDisplay(displayId)
         }
     }
 

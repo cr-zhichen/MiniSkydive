@@ -61,6 +61,7 @@ class SkyDiveRuntime:
         history: HistoryStore | None = None,
         frame_provider: Callable[[int], ScreenFrame] | None = None,
         fresh_frame_provider: Callable[[int], ScreenFrame | Awaitable[ScreenFrame] | None] | None = None,
+        ui_context_provider: Callable[[], dict[str, Any] | None] | None = None,
     ):
         self.cfg = cfg or AppConfig()
         if history is not None:
@@ -80,10 +81,14 @@ class SkyDiveRuntime:
         self._custom_executor = executor is not None
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
-        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target()), self.cfg.context)
+        self.memory = SharedKVCacheMemory32K(
+            build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space),
+            self.cfg.context,
+        )
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
+        self._ui_context_provider = ui_context_provider
 
         self._latest_frame: ScreenFrame | None = None
         self._initial_frame_recorded: bool = False
@@ -301,12 +306,65 @@ class SkyDiveRuntime:
             "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
         }
 
+    @staticmethod
+    def _format_ui_context(
+        ui_ctx: dict[str, Any] | None,
+        frame: ScreenFrame | None,
+        coord_space: str,
+    ) -> str:
+        if not ui_ctx or frame is None or frame.width <= 0 or frame.height <= 0:
+            return ""
+        elements = ui_ctx.get("elements")
+        if not isinstance(elements, list) or not elements:
+            return ""
+        ts = float(ui_ctx.get("ts") or 0.0)
+        if ts > 0 and (time.monotonic() - ts) > 6.0:
+            return ""
+        app_name = str(ui_ctx.get("app") or "Frontmost App").strip()
+        is_norm = (coord_space or "pixel").strip().lower() == "normalized"
+        lines: list[str] = []
+        for item in elements[:40]:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "control")
+            label = str(item.get("label") or "").strip()
+            try:
+                nx = max(0.0, min(1.0, float(item["nx"])))
+                ny = max(0.0, min(1.0, float(item["ny"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if is_norm:
+                cx, cy = int(round(nx * 1000.0)), int(round(ny * 1000.0))
+            else:
+                cx = max(0, min(frame.width - 1, int(round(nx * frame.width))))
+                cy = max(0, min(frame.height - 1, int(round(ny * frame.height))))
+            lines.append(f'  - [{role}] "{label}" @ ({cx}, {cy})')
+        if not lines:
+            return ""
+        return (
+            f"Exact visible interactive UI controls in frontmost window ({app_name}) — "
+            "prefer these exact center coordinates when clicking matching controls:\n"
+            + "\n".join(lines)
+            + "\n"
+        )
+
+    def _current_ui_context_block(self, frame: ScreenFrame | None) -> str:
+        if self._ui_context_provider is None:
+            return ""
+        try:
+            ctx = self._ui_context_provider()
+        except Exception:
+            return ""
+        return self._format_ui_context(ctx, frame, self.cfg.agent.coord_space)
+
     def _resolved_target(self) -> str:
         return normalize_device_target(self.cfg.agent.device_target)
 
     def sync_target_prompt(self) -> bool:
-        """Keep Message 0 aligned with the active resolved device target."""
-        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target()))
+        """Keep Message 0 aligned with the active resolved device target and coordinate space."""
+        return self.memory.set_system_prompt(
+            build_system_prompt(self._resolved_target(), coord_space=self.cfg.agent.coord_space)
+        )
 
     def _build_default_executor(self) -> ActionExecutor:
         if self.cfg.agent.dry_run:
@@ -973,6 +1031,8 @@ class SkyDiveRuntime:
         active_plan = ""
         recalled_history = ""
         pending_fast_frame: ScreenFrame | None = None
+        last_annotated_frame: ScreenFrame | None = None
+        last_marker_pt: tuple[int, int] | None = None
         pending_fast_summary = ""
         post_action_stale_note = ""
         recent_signatures: list[str] = []
@@ -1014,9 +1074,12 @@ class SkyDiveRuntime:
                 def _res_note(fr: ScreenFrame | None) -> str:
                     if fr is None:
                         return ""
-                    if self.cfg.agent.coord_space == "pixel":
-                        return f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
-                    return "Coordinates: normalized 0..1000.\n"
+                    base = (
+                        f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
+                        if self.cfg.agent.coord_space == "pixel"
+                        else "Coordinates: normalized 0..1000.\n"
+                    )
+                    return base + self._current_ui_context_block(fr)
 
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
@@ -1411,6 +1474,9 @@ class SkyDiveRuntime:
                         step_results,
                         coord_space=self.cfg.agent.coord_space,
                     )
+                    if marker_pt is not None and post_frame is not None:
+                        last_annotated_frame = post_frame
+                        last_marker_pt = marker_pt
                 burst_action_results.extend(step_results)
 
                 step_signature = "|".join(r.command.raw.strip().lower() for r in step_results)
@@ -1569,6 +1635,15 @@ class SkyDiveRuntime:
                     drained_pre_reflect = self._drain_live_frames(label=f"pre_reflect_{step}")
                     if drained_pre_reflect:
                         post_frame = drained_pre_reflect[-1]
+                        if burst_action_results:
+                            post_frame, marker_pt = self._annotate_pointer_marker(
+                                post_frame,
+                                burst_action_results,
+                                coord_space=self.cfg.agent.coord_space,
+                            )
+                if post_frame is None and last_annotated_frame is not None:
+                    post_frame = last_annotated_frame
+                    marker_pt = last_marker_pt
 
                 think_captured_frames: list[ScreenFrame] = []
                 think_stop = asyncio.Event()
@@ -1622,8 +1697,13 @@ class SkyDiveRuntime:
                         frame_warning=post_action_stale_note,
                         history_bounds=self.history.time_bounds(),
                         session_index=self.history.session_index(),
+                        coord_space=self.cfg.agent.coord_space,
+                        marker_pt=marker_pt,
+                        ui_context=self._current_ui_context_block(post_frame),
                     )
                     burst_action_results = []
+                    last_annotated_frame = None
+                    last_marker_pt = None
                     burst_steps = 0
                     recent_signatures.clear()
                     consecutive_waits = 0

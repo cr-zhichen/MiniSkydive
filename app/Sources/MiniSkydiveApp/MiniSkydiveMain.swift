@@ -36,9 +36,13 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
     private var toggleLiveMenuItem: NSMenuItem?
     private var toggleDrawMenuItem: NSMenuItem?
     private var floatingPanel: FloatingBarPanel?
+    private var mountedIndicatorStyle: FloatingIndicatorStyle?
+    private var currentBarHeight: CGFloat = 86
+    private var currentOrbSize: CGSize = CGSize(width: 56, height: 56)
     private var settingsWindow: NSWindow?
     private var historyWindow: NSWindow?
     private var editKeyMonitor: Any?
+    private var screenObserver: NSObjectProtocol?
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -47,13 +51,14 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         installEditShortcutMonitor()
         setupMenuBar()
         setupFloatingPanel()
+        wireSyntheticPointerPassThrough()
 
         vm.overlay.floatingBarWindow = floatingPanel
         vm.onToggleBarRequested = { [weak self] in
             self?.toggleFloatingPanel(focus: true)
         }
 
-        // Keep the Floating Bar clickable above the full-screen Metal ink canvas during Draw mode (⌥D)
+        // Keep the Floating Indicator clickable above the full-screen Metal ink canvas during Draw mode (⌥D)
         vm.overlay.model.$drawModeActive
             .receive(on: DispatchQueue.main)
             .sink { [weak self] drawing in
@@ -62,6 +67,36 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
                     : .floating
             }
             .store(in: &cancellables)
+
+        // Rebuild / reposition floating panel immediately when switching between top orb and bottom bar
+        vm.$indicatorStyle
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.syncFloatingPanelContentAndPosition(reposition: true)
+            }
+            .store(in: &cancellables)
+
+        // Follow whichever display the model is operating / clicking on across multi-monitor setups
+        vm.$activeTargetDisplayId
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] displayId in
+                self?.positionFloatingPanel(onDisplayId: displayId)
+            }
+            .store(in: &cancellables)
+
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.positionFloatingPanel(onDisplayId: self.vm.activeTargetDisplayId)
+            }
+        }
 
         // Reflect active/idle state on menu bar accessibility label
         vm.$phase
@@ -89,6 +124,10 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         if let monitor = editKeyMonitor {
             NSEvent.removeMonitor(monitor)
             editKeyMonitor = nil
+        }
+        if let obs = screenObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenObserver = nil
         }
         vm.shutdown()
     }
@@ -240,40 +279,141 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupFloatingPanel() {
-        let screen = NSScreen.main ?? NSScreen.screens.first
+        let screen = OverlayController.screen(forDisplayID: vm.activeTargetDisplayId) ?? NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width: CGFloat = 596
-        let height: CGFloat = 86
-        let origin = NSPoint(
-            x: visible.midX - width / 2,
-            y: visible.minY + 18
+        let rect = OverlayController.floatingPanelRect(
+            style: vm.indicatorStyle,
+            visibleFrame: visible,
+            barHeight: currentBarHeight,
+            orbSize: currentOrbSize
         )
-        let rect = NSRect(origin: origin, size: NSSize(width: width, height: height))
         let panel = FloatingBarPanel(contentRect: rect)
-
-        let contentView = FloatingCompanionView(
-            vm: vm,
-            openSettings: { [weak self] in self?.openSettingsWindow() },
-            openHistory: { [weak self] in self?.openHistoryWindow() },
-            onHeightChange: { [weak self] newHeight in
-                self?.resizeFloatingPanel(toHeight: newHeight)
-            }
-        )
-        .environment(\.locale, vm.resolvedLocale)
-        let hostView = NSHostingView(rootView: contentView)
-        hostView.frame = NSRect(origin: .zero, size: rect.size)
-        hostView.autoresizingMask = [.width, .height]
-        hostView.wantsLayer = true
-        hostView.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentView = hostView
-        panel.setFrame(rect, display: true)
-        panel.orderFrontRegardless()
         self.floatingPanel = panel
+        syncFloatingPanelContentAndPosition(reposition: true)
+        panel.orderFrontRegardless()
+    }
+
+    /// Allow MiniSkydive's own synthetic pointer actions to pass straight through its floating indicator
+    /// while keeping all physical user clicks hitting the indicator normally.
+    private func wireSyntheticPointerPassThrough() {
+        vm.session.executor.syntheticPassThroughRectProvider = { [weak self] in
+            let fetch: () -> CGRect? = {
+                guard let panel = self?.floatingPanel, panel.isVisible else { return nil }
+                let primaryHeight = NSScreen.screens.first?.frame.height ?? CGDisplayBounds(CGMainDisplayID()).height
+                return OverlayController.quartzGlobalRect(
+                    forAppKitFrame: panel.frame,
+                    primaryScreenHeight: primaryHeight
+                )
+            }
+            if Thread.isMainThread {
+                return fetch()
+            }
+            return DispatchQueue.main.sync(execute: fetch)
+        }
+
+        vm.session.executor.onSyntheticPointerPassThrough = { [weak self] passThrough in
+            let apply = {
+                self?.floatingPanel?.ignoresMouseEvents = passThrough
+            }
+            if Thread.isMainThread {
+                apply()
+            } else {
+                DispatchQueue.main.sync(execute: apply)
+            }
+        }
+    }
+
+    private func syncFloatingPanelContentAndPosition(reposition: Bool) {
+        guard let panel = floatingPanel else { return }
+        let style = vm.indicatorStyle
+        if mountedIndicatorStyle != style {
+            mountedIndicatorStyle = style
+            panel.isMovableByWindowBackground = (style == .bar)
+            let rootView: AnyView
+            switch style {
+            case .orb:
+                currentOrbSize = CGSize(width: 56, height: 56)
+                rootView = AnyView(
+                    TopOrbIndicatorView(
+                        vm: vm,
+                        onToggleVoice: { [weak self] in
+                            self?.toggleVoiceFromOrb()
+                        },
+                        onShowContextMenu: { [weak self] view, event in
+                            self?.showOrbContextMenu(in: view, event: event)
+                        },
+                        onSizeChange: { [weak self] newSize in
+                            self?.resizeOrbPanel(to: newSize)
+                        }
+                    )
+                    .environment(\.locale, vm.resolvedLocale)
+                )
+            case .bar:
+                rootView = AnyView(
+                    FloatingCompanionView(
+                        vm: vm,
+                        openSettings: { [weak self] in self?.openSettingsWindow() },
+                        openHistory: { [weak self] in self?.openHistoryWindow() },
+                        onHeightChange: { [weak self] newHeight in
+                            self?.resizeFloatingPanel(toHeight: newHeight)
+                        }
+                    )
+                    .environment(\.locale, vm.resolvedLocale)
+                )
+            }
+            let hostView = NSHostingView(rootView: rootView)
+            hostView.autoresizingMask = [.width, .height]
+            hostView.wantsLayer = true
+            hostView.layer?.backgroundColor = NSColor.clear.cgColor
+            panel.contentView = hostView
+        }
+        if reposition {
+            positionFloatingPanel(onDisplayId: vm.activeTargetDisplayId)
+        }
+    }
+
+    private func positionFloatingPanel(onDisplayId displayId: CGDirectDisplayID) {
+        guard let panel = floatingPanel else { return }
+        let screen = OverlayController.screen(forDisplayID: displayId) ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let rect = OverlayController.floatingPanelRect(
+            style: vm.indicatorStyle,
+            visibleFrame: visible,
+            barHeight: currentBarHeight,
+            orbSize: currentOrbSize
+        )
+        if panel.frame != rect {
+            panel.setFrame(rect, display: true, animate: false)
+            panel.contentView?.frame = NSRect(origin: .zero, size: rect.size)
+        }
+    }
+
+    private func resizeOrbPanel(to targetSize: CGSize) {
+        guard vm.indicatorStyle == .orb, let panel = floatingPanel else { return }
+        let clamped = CGSize(
+            width: max(56, min(420, ceil(targetSize.width))),
+            height: max(56, min(280, ceil(targetSize.height)))
+        )
+        guard abs(currentOrbSize.width - clamped.width) > 1 || abs(currentOrbSize.height - clamped.height) > 1 else {
+            return
+        }
+        currentOrbSize = clamped
+        let screen = OverlayController.screen(forDisplayID: vm.activeTargetDisplayId) ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let rect = OverlayController.floatingPanelRect(
+            style: .orb,
+            visibleFrame: visible,
+            barHeight: currentBarHeight,
+            orbSize: clamped
+        )
+        panel.setFrame(rect, display: true, animate: false)
+        panel.contentView?.frame = NSRect(origin: .zero, size: rect.size)
     }
 
     private func resizeFloatingPanel(toHeight targetHeight: CGFloat) {
-        guard let panel = floatingPanel else { return }
+        guard vm.indicatorStyle == .bar, let panel = floatingPanel else { return }
         let clamped = max(82, min(680, ceil(targetHeight)))
+        currentBarHeight = clamped
         var frame = panel.frame
         let widthChanged = abs(frame.size.width - 596) > 1
         guard widthChanged || abs(frame.size.height - clamped) > 1 else { return }
@@ -283,10 +423,100 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
         panel.setFrame(frame, display: true, animate: false)
     }
 
+    private func toggleVoiceFromOrb() {
+        if vm.liveEnabled {
+            vm.stopCurrentTask()
+            vm.setLive(false)
+        } else {
+            vm.setLive(true)
+        }
+    }
+
+    private func showOrbContextMenu(in view: NSView, event: NSEvent) {
+        let menu = NSMenu()
+
+        let statusTitle: String = {
+            if vm.connection != .connected {
+                return String(localized: "Status: Offline")
+            }
+            if vm.activeTask != nil || vm.phase == .working {
+                return String(localized: "Status: Working")
+            }
+            return vm.liveEnabled ? String(localized: "Status: Listening") : String(localized: "Status: Paused")
+        }()
+        let statusItem = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
+        statusItem.isEnabled = false
+        menu.addItem(statusItem)
+
+        let voiceTitle = vm.liveEnabled
+            ? String(localized: "Pause Voice (\(vm.toggleVoiceShortcut.displayString))")
+            : String(localized: "Start Voice (\(vm.toggleVoiceShortcut.displayString))")
+        let voiceItem = NSMenuItem(title: voiceTitle, action: #selector(menuToggleLive), keyEquivalent: "")
+        voiceItem.target = self
+        menu.addItem(voiceItem)
+
+        if vm.activeTask != nil || vm.phase == .working {
+            let stopItem = NSMenuItem(title: String(localized: "Stop Current Task"), action: #selector(menuStopCurrentTask), keyEquivalent: "")
+            stopItem.target = self
+            menu.addItem(stopItem)
+        }
+
+        if vm.connection != .connected {
+            let reconnectItem = NSMenuItem(title: String(localized: "Reconnect"), action: #selector(menuReconnect), keyEquivalent: "")
+            reconnectItem.target = self
+            menu.addItem(reconnectItem)
+        }
+
+        menu.addItem(.separator())
+
+        let driveItem = NSMenuItem(title: String(localized: "Allow desktop control (Drive mode)"), action: #selector(menuToggleDriveMode), keyEquivalent: "")
+        driveItem.target = self
+        driveItem.state = vm.driveMode ? .on : .off
+        menu.addItem(driveItem)
+
+        let nonIntrusiveItem = NSMenuItem(title: String(localized: "Non-intrusive cursor mode (avoid stealing mouse)"), action: #selector(menuToggleNonIntrusiveCursor), keyEquivalent: "")
+        nonIntrusiveItem.target = self
+        nonIntrusiveItem.state = vm.nonIntrusiveCursorMode ? .on : .off
+        menu.addItem(nonIntrusiveItem)
+
+        let drawItem = NSMenuItem(title: String(localized: "Draw on Screen (\(vm.toggleDrawShortcut.displayString))"), action: #selector(menuToggleDraw), keyEquivalent: "")
+        drawItem.target = self
+        drawItem.state = vm.overlay.model.drawModeActive ? .on : .off
+        menu.addItem(drawItem)
+
+        if vm.overlay.hasVisibleOverlay {
+            let clearInkItem = NSMenuItem(title: String(localized: "Clear Ink"), action: #selector(menuClearInk), keyEquivalent: "")
+            clearInkItem.target = self
+            menu.addItem(clearInkItem)
+        }
+
+        menu.addItem(.separator())
+
+        let switchStyleItem = NSMenuItem(title: String(localized: "Switch to Bottom Companion Bar"), action: #selector(menuSwitchToClassicBar), keyEquivalent: "")
+        switchStyleItem.target = self
+        menu.addItem(switchStyleItem)
+
+        let historyItem = NSMenuItem(title: String(localized: "Task History…"), action: #selector(menuOpenHistory), keyEquivalent: "")
+        historyItem.target = self
+        menu.addItem(historyItem)
+
+        let settingsItem = NSMenuItem(title: String(localized: "Settings & API…"), action: #selector(menuOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: String(localized: "Quit MiniSkydive"), action: #selector(menuQuit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
+
     func showFloatingPanel(focus: Bool = false) {
         guard let panel = floatingPanel else { return }
         panel.orderFrontRegardless()
-        if focus {
+        if focus && vm.indicatorStyle == .bar {
             panel.makeKey()
         }
     }
@@ -350,8 +580,14 @@ final class MiniSkydiveAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuToggleBar() { toggleFloatingPanel(focus: true) }
-    @objc private func menuToggleLive() { vm.toggleLive() }
+    @objc private func menuToggleLive() { toggleVoiceFromOrb() }
+    @objc private func menuStopCurrentTask() { vm.stopCurrentTask() }
+    @objc private func menuReconnect() { vm.bootAndConnect() }
+    @objc private func menuToggleDriveMode() { vm.driveMode.toggle() }
+    @objc private func menuToggleNonIntrusiveCursor() { vm.nonIntrusiveCursorMode.toggle() }
     @objc private func menuToggleDraw() { vm.overlay.toggleDrawMode() }
+    @objc private func menuClearInk() { vm.overlay.clearInk() }
+    @objc private func menuSwitchToClassicBar() { vm.indicatorStyle = .bar }
     @objc private func menuOpenSettings() { openSettingsWindow() }
     @objc private func menuOpenHistory() { openHistoryWindow() }
     @objc private func menuQuit() { NSApp.terminate(nil) }

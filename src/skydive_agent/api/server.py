@@ -494,6 +494,7 @@ def create_app(
                         r.executor.coord_space = cs  # type: ignore[attr-defined]
                     if hasattr(r.executor, "_local_macos") and hasattr(r.executor._local_macos, "coord_space"):  # type: ignore[attr-defined]
                         r.executor._local_macos.coord_space = cs  # type: ignore[attr-defined]
+                    r.sync_target_prompt()
             if isinstance(agent_in.get("reflect_mode"), str):
                 rm = agent_in["reflect_mode"].strip().lower()
                 if rm in ("always", "smart"):

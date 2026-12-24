@@ -151,6 +151,7 @@ public final class FrameDiffEstimator {
 public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelegate {
     public var onFrame: ((Data, CapturedFrameMeta) -> Void)?
     public var onError: ((String) -> Void)?
+    public var onActiveDisplayChanged: ((CGDirectDisplayID) -> Void)?
 
     public private(set) var latestFrameSize: CGSize = .zero
     public private(set) var activeDisplayId: CGDirectDisplayID = CGMainDisplayID()
@@ -243,6 +244,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
                 return
             }
             activeDisplayId = display.displayID
+            onActiveDisplayChanged?(display.displayID)
 
             let myPid = ProcessInfo.processInfo.processIdentifier
             let excludedApps: [SCRunningApplication] = includeOwnWindows
@@ -292,6 +294,15 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         currentFilter = nil
         currentConfiguration = nil
         try? await existing.stopCapture()
+    }
+
+    /// Switch the live capture stream to whichever display currently holds the user's cursor.
+    public func switchToCursorDisplayIfNeeded() async {
+        guard isCapturing else { return }
+        let preferredId = await MainActor.run { Self.preferredActiveDisplayID() }
+        if preferredId != activeDisplayId {
+            await start(includeOwnWindows: includeOwnWindows)
+        }
     }
 
     private func nextSequence() -> UInt32 {

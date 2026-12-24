@@ -384,4 +384,62 @@ struct MiniSkydiveKitTests {
         let rMid = OverlayController.overlayLocalPoint(forQuartzGlobalPoint: CGPoint(x: 3080, y: 449), displayBounds: right)
         #expect(rMid == CGPoint(x: 1280, y: 720))
     }
+
+    @Test("Floating indicator geometry and synthetic click-through hit detection work across displays")
+    func floatingIndicatorGeometryAndPassThrough() {
+        // Primary display with menu bar + notch (frame 1800x1169, visibleFrame y=52..1130)
+        let primaryVisible = CGRect(x: 0, y: 52, width: 1800, height: 1078)
+        let orbFrame = OverlayController.floatingPanelRect(style: .orb, visibleFrame: primaryVisible)
+        #expect(orbFrame == CGRect(x: 872, y: 1078, width: 56, height: 56))
+        // Expanding the top orb panel with a reply bubble keeps its top edge anchored at the exact same Y
+        let orbWithReply = OverlayController.floatingPanelRect(
+            style: .orb,
+            visibleFrame: primaryVisible,
+            orbSize: CGSize(width: 364, height: 120)
+        )
+        #expect(orbWithReply.maxY == orbFrame.maxY)
+        #expect(orbWithReply == CGRect(x: 718, y: 1014, width: 364, height: 120))
+        let barFrame = OverlayController.floatingPanelRect(style: .bar, visibleFrame: primaryVisible, barHeight: 86)
+        #expect(barFrame == CGRect(x: 602, y: 70, width: 596, height: 86))
+
+        // AppKit -> Quartz global rect conversion (primary height = 1169)
+        let orbQuartz = OverlayController.quartzGlobalRect(forAppKitFrame: orbFrame, primaryScreenHeight: 1169)
+        #expect(orbQuartz == CGRect(x: 872, y: 35, width: 56, height: 56))
+
+        // Secondary display ABOVE primary: AppKit visibleFrame y = 1169..2584
+        let aboveVisible = CGRect(x: 0, y: 1169, width: 2560, height: 1415)
+        let aboveOrb = OverlayController.floatingPanelRect(style: .orb, visibleFrame: aboveVisible)
+        let aboveOrbQuartz = OverlayController.quartzGlobalRect(forAppKitFrame: aboveOrb, primaryScreenHeight: 1169)
+        #expect(aboveOrbQuartz == CGRect(x: 1252, y: -1419, width: 56, height: 56))
+
+        // Synthetic click-through triggers only when target overlaps indicator (with margin)
+        #expect(QuartzActionExecutor.shouldEnablePassThrough(for: [CGPoint(x: 900, y: 60)], panelQuartzRect: orbQuartz) == true)
+        #expect(QuartzActionExecutor.shouldEnablePassThrough(for: [CGPoint(x: 864, y: 60)], panelQuartzRect: orbQuartz, margin: 10) == true)
+        #expect(QuartzActionExecutor.shouldEnablePassThrough(for: [CGPoint(x: 400, y: 500)], panelQuartzRect: orbQuartz) == false)
+        #expect(QuartzActionExecutor.shouldEnablePassThrough(for: [CGPoint(x: 200, y: 200), CGPoint(x: 900, y: 60)], panelQuartzRect: orbQuartz) == true)
+        #expect(QuartzActionExecutor.shouldEnablePassThrough(for: [CGPoint(x: 900, y: 60)], panelQuartzRect: nil) == false)
+    }
+
+    @Test("QuartzActionExecutor AX snap picks closest reasonable interactive control and rejects huge or far targets")
+    func axClickSnapAndRoleHints() {
+        let origin = CGPoint(x: 500, y: 500)
+        let nearbyBtn = QuartzActionExecutor.AXSnapCandidate(rect: CGRect(x: 492, y: 508, width: 32, height: 24), role: "AXButton")
+        let fartherLink = QuartzActionExecutor.AXSnapCandidate(rect: CGRect(x: 515, y: 515, width: 20, height: 16), role: "AXLink")
+        let hugeContainer = QuartzActionExecutor.AXSnapCandidate(rect: CGRect(x: 200, y: 200, width: 600, height: 600), role: "AXButton")
+        let tooFar = QuartzActionExecutor.AXSnapCandidate(rect: CGRect(x: 550, y: 550, width: 24, height: 24), role: "AXButton")
+        let nonInteractive = QuartzActionExecutor.AXSnapCandidate(rect: CGRect(x: 495, y: 495, width: 10, height: 10), role: "AXGroup")
+
+        let snapped = QuartzActionExecutor.selectSnapTarget(
+            origin: origin,
+            candidates: [hugeContainer, nonInteractive, fartherLink, nearbyBtn],
+            maxDistance: 28
+        )
+        #expect(snapped == CGPoint(x: 508, y: 520))
+
+        #expect(QuartzActionExecutor.selectSnapTarget(origin: origin, candidates: [tooFar, hugeContainer, nonInteractive], maxDistance: 28) == nil)
+        #expect(AccessibilityContextCollector.shortRoleName(for: "AXButton") == "button")
+        #expect(AccessibilityContextCollector.shortRoleName(for: "AXLink") == "link")
+        #expect(AccessibilityContextCollector.shortRoleName(for: "AXTextField") == "input")
+        #expect(AccessibilityContextCollector.shortRoleName(for: "AXGroup") == nil)
+    }
 }
